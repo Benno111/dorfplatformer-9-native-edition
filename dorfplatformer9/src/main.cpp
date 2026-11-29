@@ -18,6 +18,11 @@ namespace {
 namespace fs = std::filesystem;
 constexpr int width = 640;
 constexpr int height = 360;
+#if defined(SDL_PLATFORM_IOS)
+constexpr bool ios = true;
+#else
+constexpr bool ios = false;
+#endif
 constexpr float redPipeYOffset = 3;
 constexpr Uint64 frameBudget(Uint64 framesPerSecond) {
     return (SDL_NS_PER_SECOND + framesPerSecond - 1) / framesPerSecond;
@@ -178,19 +183,51 @@ struct PauseBlur {
         {nullptr, SDL_DestroyTexture}, {nullptr, SDL_DestroyTexture},
     }};
 
-    explicit PauseBlur(SDL_Renderer* renderer) {
-        for (std::size_t i = 0; i < layers.size(); ++i) {
-            auto& layer = layers[i];
-            layer.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET,
-                                          width >> i, height >> i));
-            if (!layer) break;
+    bool native;
+    int sceneWidth = 0;
+    int sceneHeight = 0;
+
+    static Texture makeLayer(SDL_Renderer* renderer, int w, int h) {
+        Texture layer(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+                                       SDL_TEXTUREACCESS_TARGET, w, h), SDL_DestroyTexture);
+        if (layer) {
             SDL_SetTextureBlendMode(layer.get(), SDL_BLENDMODE_NONE);
             SDL_SetTextureScaleMode(layer.get(), SDL_SCALEMODE_LINEAR);
         }
+        return layer;
     }
 
-    bool begin(SDL_Renderer* renderer) const {
-        return layers.back() && SDL_SetRenderTarget(renderer, layers.front().get());
+    PauseBlur(SDL_Renderer* renderer, bool native) : native(native) {
+        for (std::size_t i = 1; i < layers.size(); ++i) {
+            layers[i] = makeLayer(renderer, width >> i, height >> i);
+            if (!layers[i]) break;
+        }
+    }
+
+    bool begin(SDL_Renderer* renderer) {
+        if (!layers.back()) return false;
+        int w = width, h = height;
+        if (native) {
+            SDL_FRect presentation{};
+            if (!SDL_GetRenderLogicalPresentationRect(renderer, &presentation)) return false;
+            w = static_cast<int>(std::lround(presentation.w));
+            h = static_cast<int>(std::lround(presentation.h));
+            if (w <= 0 || h <= 0) return false;
+        }
+        if (w != sceneWidth || h != sceneHeight) {
+            auto layer = makeLayer(renderer, w, h);
+            if (!layer || !SDL_SetRenderTarget(renderer, layer.get())) return false;
+            if (native && !SDL_SetRenderLogicalPresentation(renderer, width, height,
+                                                             SDL_LOGICAL_PRESENTATION_STRETCH)) {
+                SDL_SetRenderTarget(renderer, nullptr);
+                return false;
+            }
+            layers.front() = std::move(layer);
+            sceneWidth = w;
+            sceneHeight = h;
+            return true;
+        }
+        return SDL_SetRenderTarget(renderer, layers.front().get());
     }
 
     void composite(SDL_Renderer* renderer, const SDL_FRect* button) const {
@@ -225,7 +262,7 @@ struct Media {
     Audio audio;
     std::size_t soundCount = 0;
 
-    explicit Media(SDL_Renderer* renderer) : renderer(renderer), pauseBlur(renderer) {}
+    Media(SDL_Renderer* renderer, bool nativeScene) : renderer(renderer), pauseBlur(renderer, nativeScene) {}
 
     void load(const fs::path& root, Campaign& game, bool verifyUiPixels) {
         auto file = openGameData(root / "media.txt");
@@ -361,6 +398,27 @@ constexpr SDL_FRect downButton{width - 194, 262, 84, 84};
 constexpr SDL_FRect fireButton{width - 98, 166, 84, 84};
 constexpr SDL_FRect pauseButton{width - 56, 12, 44, 44};
 
+struct ScreenLayout {
+    SDL_FRect left = leftButton, right = rightButton, jump = jumpButton;
+    SDL_FRect down = downButton, fire = fireButton, pause = pauseButton;
+    float hudX = 0, hudY = 0;
+
+    void applySafeArea(const SDL_Rect& safe) {
+        hudX = static_cast<float>(std::max(0, safe.x));
+        hudY = static_cast<float>(std::max(0, safe.y));
+        const auto rightInset = static_cast<float>(std::max(0, width - safe.x - safe.w));
+        const auto bottomInset = static_cast<float>(std::max(0, height - safe.y - safe.h));
+        left.x += hudX;
+        right.x += hudX;
+        jump.x -= rightInset;
+        down.x -= rightInset;
+        fire.x -= rightInset;
+        pause.x -= rightInset;
+        for (auto* button : {&left, &right, &jump, &down, &fire}) button->y -= bottomInset;
+        pause.y += hudY;
+    }
+};
+
 struct Touch {
     std::map<SDL_FingerID, SDL_FPoint> points;
     bool visible = false;
@@ -379,15 +437,15 @@ struct Touch {
         }
     }
 
-    Controls controls() const {
+    Controls controls(const ScreenLayout& layout = {}) const {
         Controls result;
         bool left = false, right = false;
         for (const auto& [id, p] : points) {
-            left |= SDL_PointInRectFloat(&p, &leftButton);
-            right |= SDL_PointInRectFloat(&p, &rightButton);
-            result.down |= SDL_PointInRectFloat(&p, &downButton);
-            result.jump |= SDL_PointInRectFloat(&p, &jumpButton);
-            result.fire |= SDL_PointInRectFloat(&p, &fireButton);
+            left |= SDL_PointInRectFloat(&p, &layout.left);
+            right |= SDL_PointInRectFloat(&p, &layout.right);
+            result.down |= SDL_PointInRectFloat(&p, &layout.down);
+            result.jump |= SDL_PointInRectFloat(&p, &layout.jump);
+            result.fire |= SDL_PointInRectFloat(&p, &layout.fire);
         }
         result.move = float(right) - float(left);
         return result;
@@ -458,15 +516,17 @@ void drawMenuButtons(SDL_Renderer* renderer, const Campaign& game, const MenuSta
     }
 }
 
-void drawTouchControls(const Media& media, Power power) {
-    media.fitted({"touch_button", 1}, leftButton);
-    media.fitted({"touch_button", 2}, rightButton);
-    media.fitted({"touch_button", 3}, jumpButton);
-    media.fitted({"touch_button", 4}, downButton);
-    if (power == Power::Full) media.fitted({"touch_button", 5}, fireButton);
+void drawTouchControls(const Media& media, Power power, const ScreenLayout& layout) {
+    media.fitted({"touch_button", 1}, layout.left);
+    media.fitted({"touch_button", 2}, layout.right);
+    media.fitted({"touch_button", 3}, layout.jump);
+    media.fitted({"touch_button", 4}, layout.down);
+    if (power == Power::Full) media.fitted({"touch_button", 5}, layout.fire);
 }
 
-void draw(const Media& media, const Campaign& game, const MenuState& menu, bool touch) {
+void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
+          const ScreenLayout& layout = {}) {
+    const auto& pauseButton = layout.pause;
     auto* renderer = media.renderer;
     SDL_SetRenderDrawColor(renderer, 40, 81, 135, 255);
     SDL_RenderClear(renderer);
@@ -600,13 +660,13 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         const auto floodY = game.scene == Scene::Expired ? 0.0f :
                             height / 2.0f - static_cast<float>(game.worldFloodHeight());
         media.sprite({"world_flood", 1}, width / 2.0f, floodY);
-        if (touch && game.scene == Scene::WorldEnding) drawTouchControls(media, game.power);
+        if (touch && game.scene == Scene::WorldEnding) drawTouchControls(media, game.power, layout);
         SDL_RenderPresent(renderer);
         return;
     }
-    media.sprite({"hud_day", game.day()}, 240, 180);
+    media.sprite({"hud_day", game.day()}, 240 + layout.hudX, 180 + layout.hudY);
     const float progressX = (game.night() ? 88.4f : 6.8f) + 81.6f * game.clockProgress();
-    media.fitted({"hud_day", 5}, {progressX - 6.95f, 47.02f, 13.9f, 13.9f});
+    media.fitted({"hud_day", 5}, {progressX - 6.95f + layout.hudX, 47.02f + layout.hudY, 13.9f, 13.9f});
     const double remaining = game.finalNightSeconds();
     if (remaining >= 0) {
         const int centiseconds = static_cast<int>(std::lround(remaining * 100));
@@ -634,7 +694,7 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
             media.backdrop({"ending", 1}, false);
         }
     } else if (touch && game.scene == Scene::Play) {
-        drawTouchControls(media, game.power);
+        drawTouchControls(media, game.power, layout);
     }
     if (game.scene == Scene::Play && !game.paused) {
         fill(renderer, pauseButton, {10, 15, 31, 120});
@@ -705,9 +765,9 @@ void updateAudio(Audio& audio, Campaign& game) {
     game.sounds.clear();
 }
 
-Controls controls(const InputSystem& pads, const Touch& touch) {
+Controls controls(const InputSystem& pads, const Touch& touch, const ScreenLayout& layout) {
     const auto* keys = SDL_GetKeyboardState(nullptr);
-    const auto fingers = touch.controls();
+    const auto fingers = touch.controls(layout);
     const float move = float(keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_D]) -
                        float(keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A]);
     const float padMove = pads.gameplayMoveX();
@@ -719,6 +779,7 @@ Controls controls(const InputSystem& pads, const Touch& touch) {
 }
 
 int run(const Levels& levels, const fs::path& root, bool smoke) {
+    if (ios) SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         if (!SDL_WasInit(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
         SDL_Log("Audio initialization failed: %s", SDL_GetError());
@@ -727,6 +788,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (ios) flags |= SDL_WINDOW_FULLSCREEN;
     if (smoke) flags |= SDL_WINDOW_HIDDEN;
     const bool created = SDL_CreateWindowAndRenderer("Dorfplatformer 9 Native Edition", width * 2, height * 2, flags, &window, &renderer);
     Owned<SDL_Window, SDL_DestroyWindow> ownedWindow(window, SDL_DestroyWindow);
@@ -736,14 +798,21 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     }
     SDL_SetRenderVSync(renderer, SDL_RENDERER_VSYNC_DISABLED);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    Media media(renderer);
+    Media media(renderer, ios || smoke);
     media.load(root, game, smoke);
 
     if (smoke) {
         const auto fireColor = shiftHue(0, 255, 0, 128, -54);
         if (fireColor.r != 255 || fireColor.g >= 110 || fireColor.b != 0 || fireColor.a != 128) return 1;
         if (!media.audio.mixer || media.audio.clips.size() != media.soundCount) return 1;
-        if (!media.pauseBlur.begin(renderer)) return 1;
+        // Exercise the iOS render target path at a wide, high-resolution drawable.
+        if (!SDL_SetWindowSize(window, 1600, 720) || !SDL_SyncWindow(window)) return 1;
+        SDL_FRect presentation{};
+        if (!SDL_GetRenderLogicalPresentationRect(renderer, &presentation) ||
+            presentation.x != 160 || presentation.y != 0 ||
+            presentation.w != 1280 || presentation.h != 720) return 1;
+        if (!media.pauseBlur.begin(renderer) || media.pauseBlur.sceneWidth != 1280 ||
+            media.pauseBlur.sceneHeight != 720) return 1;
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
         fill(renderer, {0, 0, pauseButton.x + 2, height}, {255, 255, 255, 255});
@@ -802,11 +871,15 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         game.worldTime = 320;
         if (game.finalNightSeconds() <= 0) return 1;
         draw(media, game, {}, true);
+        ScreenLayout insetLayout;
+        insetLayout.applySafeArea({28, 6, 580, 330});
+        if (insetLayout.pause.x != pauseButton.x - 32 || insetLayout.pause.y != pauseButton.y + 6 ||
+            insetLayout.left.x != leftButton.x + 28 || insetLayout.jump.y != jumpButton.y - 24) return 1;
         Touch touchControls;
-        touchControls.points.emplace(1, SDL_FPoint{leftButton.x + 4, leftButton.y + 4});
-        touchControls.points.emplace(2, SDL_FPoint{jumpButton.x + 4, jumpButton.y + 4});
-        touchControls.points.emplace(3, SDL_FPoint{fireButton.x + 4, fireButton.y + 4});
-        const auto pressed = touchControls.controls();
+        touchControls.points.emplace(1, SDL_FPoint{insetLayout.left.x + 4, insetLayout.left.y + 4});
+        touchControls.points.emplace(2, SDL_FPoint{insetLayout.jump.x + 4, insetLayout.jump.y + 4});
+        touchControls.points.emplace(3, SDL_FPoint{insetLayout.fire.x + 4, insetLayout.fire.y + 4});
+        const auto pressed = touchControls.controls(insetLayout);
         if (pressed.move != -1 || !pressed.jump || !pressed.fire || pressed.down) return 1;
         game.start(5);
         game.scene = Scene::Play;
@@ -920,12 +993,17 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     InputSystem pads;
     pads.scanConnected();
     Touch touch;
+    touch.visible = ios;
     bool running = true;
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     auto previous = SDL_GetTicksNS();
     SimulationClock simulation;
     while (running) {
         const auto frameStart = SDL_GetTicksNS();
+        if (ios) SDL_PumpEvents();
+        ScreenLayout layout;
+        SDL_Rect safe{};
+        if (ios && SDL_GetRenderSafeArea(renderer, &safe)) layout.applySafeArea(safe);
         SDL_Event event;
         while (running && SDL_PollEvent(&event)) {
             pads.handleEvent(event);
@@ -985,7 +1063,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
                 }
             } else if ((game.scene == Scene::Play || game.scene == Scene::Intro) &&
                        (key == SDL_SCANCODE_ESCAPE || InputSystem::isPauseToggleEvent(event) ||
-                        (game.scene == Scene::Play && pointerDown && SDL_PointInRectFloat(&pointer, &pauseButton)))) {
+                        (game.scene == Scene::Play && pointerDown && SDL_PointInRectFloat(&pointer, &layout.pause)))) {
                 game.paused = true;
                 menu.focus = 0;
                 touch.points.clear();
@@ -994,14 +1072,14 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         const auto now = SDL_GetTicksNS();
         const auto ticks = simulation.advance(now - previous);
         previous = now;
-        const auto held = controls(pads, touch);
+        const auto held = controls(pads, touch, layout);
         for (unsigned tick = 0; tick < ticks; ++tick) {
             const auto before = game.scene;
             game.tick(held);
             if (before != Scene::Title && game.scene == Scene::Title) menu.focus = 0;
         }
         updateAudio(media.audio, game);
-        draw(media, game, menu, touch.visible);
+        draw(media, game, menu, touch.visible, layout);
         const auto spent = SDL_GetTicksNS() - frameStart;
         const auto budget = frameBudget(game.scene == Scene::Death ? 60 : 30);
         if (spent < budget) SDL_DelayNS(budget - spent);
