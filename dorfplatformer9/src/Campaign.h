@@ -29,8 +29,8 @@ std::istringstream openGameData(const std::filesystem::path& path);
 Levels loadLevels(const std::filesystem::path& path);
 
 enum class Power : int { Small, Big, Full };
-enum class Scene { Title, Intro, Play, Pipe, Death, Clear, Ending, Expired };
-enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, FireballHit, PowerUp, NewDay };
+enum class Scene { Title, Intro, Play, Pipe, Death, Clear, Ending, WorldEnding, Expired };
+enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, FireballHit, PowerUp, NewDay, WorldHit, GameOver };
 
 struct Controls {
     float move = 0;
@@ -50,6 +50,7 @@ struct Actor {
     double velocityY = 0;
     double cooldown = 0;
     int health;
+    bool stomped = false;
 };
 
 struct Fireball {
@@ -101,6 +102,9 @@ struct Campaign {
     float darkness() const;
     float clockProgress() const;
     double finalNightSeconds() const;
+    static constexpr double worldEchoSeconds = 410159.0 / 48000;
+    static constexpr double endingFadeSeconds = 200 * 0.0513;
+    double worldFloodHeight() const;
     bool dragonActive() const { return dragonPhase >= 1 && dragonPhase <= 3; }
     const Level& level() const { return levels.at(levelIndex); }
     void start(int selected = 0);
@@ -118,6 +122,7 @@ private:
     unsigned dragonDrops = 0;
     unsigned meteorDrops = 0;
     int meteorCooldown = 0;
+    double deathStepTime = 0;
 
     void spawn();
     void resetActors();

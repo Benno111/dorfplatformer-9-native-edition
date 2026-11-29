@@ -28,10 +28,9 @@ def import_reference(samples, output):
         "boss_sky": ("Stage", (7,)),
         "player": ("Player body", (1, 2, 3, 4, 5, 7, 8, 9, 10)),
         "player_face": ("Player out", range(2, 12)),
-        "enemy": ("Enemy", (2, 6, 7, 8, 9, 10)),
-        "guard": ("Boss", range(1, 4)),
+        "enemy": ("Enemy", (2, 3, 6, 7, 8, 9, 10)),
+        "guard": ("Boss", (1,)),
         "dragon": ("Dragon", (1, 4)),
-        "boss_guard": ("Final Boss", (1,)),
         "fireball": ("Ball", (1,)),
         "touch_button": ("Phone Controls", range(1, 6)),
         "hud_day": ("Figur7", (1, 2, 3, 5)),
@@ -39,6 +38,9 @@ def import_reference(samples, output):
         "flag": ("fane", (1,)),
         "flag_icon": ("fane", (1,)),
         "menu": ("Menu", (1,)),
+        "world_flood": ("Figur3", (1,)),
+        "world_warning": ("Figur4", (1,)),
+        "game_over": ("Dynamick", (2,)),
         "ending": ("Intro/BadEnding", (1, 2)),
         "transition": ("Died/Pipie", range(1, 7)),
     }
@@ -52,7 +54,8 @@ def import_reference(samples, output):
         "goal_sound": ("Fane+", (4,)),
         "fireball_sound": ("Ball", (1,)),
         "dragon_sound": ("Dragon", (1, 2)),
-        "title_sound": ("Menu", (3,)),
+        "death_sound": ("Died/Pipie", (1, 3)),
+        "game_over_sound": ("Dynamick", (3,)),
     }
     output.mkdir(parents=True, exist_ok=True)
 

@@ -63,6 +63,7 @@ struct Audio {
 
     MusicTrack dayMusic;
     MusicTrack nightMusic;
+    Owned<MIX_Track, MIX_DestroyTrack> sequence{nullptr, MIX_DestroyTrack};
     std::map<Key, Owned<MIX_Audio, MIX_DestroyAudio>> clips;
 
     Audio() {
@@ -71,6 +72,7 @@ struct Audio {
             if (mixer) {
                 dayMusic.track.reset(MIX_CreateTrack(mixer.get()));
                 nightMusic.track.reset(MIX_CreateTrack(mixer.get()));
+                sequence.reset(MIX_CreateTrack(mixer.get()));
             }
         }
     }
@@ -78,6 +80,7 @@ struct Audio {
     ~Audio() {
         dayMusic.track.reset();
         nightMusic.track.reset();
+        sequence.reset();
         clips.clear();
         mixer.reset();
         MIX_Quit();
@@ -90,6 +93,15 @@ struct Audio {
 
     void play(const Key& key) const {
         if (auto* clip = get(key)) MIX_PlayAudio(mixer.get(), clip);
+    }
+
+    void playSequence(const Key& key, float frequency = 1) const {
+        if (!sequence) return;
+        MIX_StopTrack(sequence.get(), 0);
+        if (auto* clip = get(key); clip && MIX_SetTrackAudio(sequence.get(), clip)) {
+            MIX_SetTrackFrequencyRatio(sequence.get(), frequency);
+            MIX_PlayTrack(sequence.get(), 0);
+        }
     }
 
     void loop(MusicTrack& music, const Key& key, float gain, float frequency = 1) {
@@ -238,12 +250,15 @@ struct Media {
         return image.colors.emplace(color, std::move(texture)).first->second.get();
     }
 
-    void sprite(const Key& key, float x, float y, float scale = 1, bool flip = false, int color = 0) const {
+    void sprite(const Key& key, float x, float y, float scale = 1, bool flip = false, int color = 0, Uint8 alpha = 255) const {
         const auto& image = images.at(key);
         const float pivot = flip ? image.w - image.x : image.x;
         const SDL_FRect rect{x - pivot * scale, y - image.y * scale, image.w * scale, image.h * scale};
-        SDL_RenderTextureRotated(renderer, spriteTexture(image, color), nullptr, &rect, 0, nullptr,
+        auto* texture = spriteTexture(image, color);
+        if (alpha != 255) SDL_SetTextureAlphaMod(texture, alpha);
+        SDL_RenderTextureRotated(renderer, texture, nullptr, &rect, 0, nullptr,
                                  flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+        if (alpha != 255) SDL_SetTextureAlphaMod(texture, 255);
     }
 
     void fitted(const Key& key, SDL_FRect rect) const {
@@ -333,7 +348,7 @@ struct MenuState {
                     {{x, 178, 216, 38}, "Title screen", MenuAction::Title},
                     {{x, 223, 216, 38}, "Exit", MenuAction::Exit}};
         }
-        if (game.scene == Scene::Ending || game.scene == Scene::Expired) {
+        if (game.scene == Scene::Expired && game.elapsed >= Campaign::worldEchoSeconds) {
             return {{{x, 176, 216, 44}, "Title screen", MenuAction::Title}};
         }
         return {};
@@ -375,6 +390,14 @@ void drawMenuButtons(SDL_Renderer* renderer, const Campaign& game, const MenuSta
     }
 }
 
+void drawTouchControls(const Media& media, Power power) {
+    media.fitted({"touch_button", 1}, leftButton);
+    media.fitted({"touch_button", 2}, rightButton);
+    media.fitted({"touch_button", 3}, jumpButton);
+    media.fitted({"touch_button", 4}, downButton);
+    if (power == Power::Full) media.fitted({"touch_button", 5}, fireButton);
+}
+
 void draw(const Media& media, const Campaign& game, const MenuState& menu, bool touch) {
     auto* renderer = media.renderer;
     SDL_SetRenderDrawColor(renderer, 40, 81, 135, 255);
@@ -382,6 +405,25 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
     if (game.scene == Scene::Title) {
         media.backdrop({"sky", 1});
         media.backdrop({"menu", 1}, false);
+        drawMenuButtons(renderer, game, menu);
+        SDL_RenderPresent(renderer);
+        return;
+    }
+
+    if (game.scene == Scene::Ending) {
+        media.backdrop({"ending", 1}, false);
+        const float progress = static_cast<float>(std::clamp(game.elapsed / Campaign::endingFadeSeconds, 0.0, 1.0));
+        media.sprite({"ending", 2}, width / 2.0f, height / 2.0f, 0.5f - 0.35f * progress,
+                     false, 0, static_cast<Uint8>(255 * (1 - progress)));
+        if (game.paused) drawMenuButtons(renderer, game, menu);
+        SDL_RenderPresent(renderer);
+        return;
+    }
+    if (game.scene == Scene::Expired && game.elapsed >= Campaign::worldEchoSeconds) {
+        fill(renderer, {0, 0, width, height}, {0, 0, 0, 255});
+        media.backdrop({"game_over", 2}, false);
+        SDL_SetRenderDrawColor(renderer, 225, 40, 40, 255);
+        SDL_RenderDebugText(renderer, width / 2.0f - 36, 157, "Game Over");
         drawMenuButtons(renderer, game, menu);
         SDL_RenderPresent(renderer);
         return;
@@ -422,11 +464,12 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
             (defeated && (actor.type != 15 || actor.cooldown <= 0))) continue;
         const auto x = xMid + static_cast<float>(actor.position.x);
         const auto y = yMid - static_cast<float>(actor.position.y) - 13;
-        const auto frame = static_cast<int>(game.elapsed * 10);
-        if (actor.type == 25) media.sprite({"boss_guard", 1}, x, y + 13, 0.6f, actor.direction < 0);
-        else if (actor.type == 24) media.sprite({"guard", frame % 3 + 1}, x, y, 0.4f, actor.direction < 0);
-        else {
-            // Ball_1 is the live costume. Ball_3 through Ball_7 are the defeat sequence.
+        if (actor.type == 24) {
+            media.sprite({"guard", 1}, x, y, 0.4f, actor.direction < 0);
+        } else if (defeated && actor.stomped && actor.cooldown > 0.5) {
+            // Ball_2 is the flattened stomp costume. Anchor it by its feet.
+            media.fitted({"enemy", 3}, {x - 17.28f, y + 7, 34.56f, 6});
+        } else {
             const int costume = defeated ? 6 + std::clamp(static_cast<int>((0.5 - actor.cooldown) * 10), 0, 4) : 2;
             media.sprite({"enemy", costume}, x, y, 0.6f);
         }
@@ -450,12 +493,15 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
     const auto playerY = yMid - static_cast<float>(game.player.y);
     const bool small = game.power == Power::Small;
     const auto playerScale = small ? 0.25f : 0.5f;
-    if (game.scene == Scene::Pipe || game.scene == Scene::Death) {
+    if (game.scene == Scene::Death && game.player.y >= game.upper - 210) {
+        media.sprite({"transition", static_cast<int>(game.power) + 1}, playerX, playerY - 12, 0.25f);
+    } else if (game.scene == Scene::Pipe) {
         const auto variant = static_cast<int>(game.power) + 1;
-        media.sprite({"transition", game.scene == Scene::Pipe ? variant + 3 : variant},
-                     playerX, playerY - (game.scene == Scene::Pipe ? 20.0f - 32.0f * static_cast<float>(game.elapsed) : 15),
+        media.sprite({"transition", variant + 3},
+                     playerX, playerY - (20.0f - 32.0f * static_cast<float>(game.elapsed)),
                      0.5f, game.facing < 0);
-    } else if (game.special() || game.invincible == 0 || static_cast<int>(game.invincible * 30) % 2 == 0) {
+    } else if (game.scene != Scene::Death && game.scene != Scene::Expired &&
+               (game.special() || game.invincible == 0 || static_cast<int>(game.invincible * 30) % 2 == 0)) {
         const bool swimming = game.theme() == 4;
         const float pivotLift = 11.875f * (playerScale / 0.25f) - 1.0f -
                                 (game.crouched ? 7.0f : 0.0f);
@@ -473,6 +519,15 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
     }
     if (game.darkness() > 0) {
         fill(renderer, {0, 0, width, height}, {8, 12, 47, static_cast<Uint8>(game.darkness() * 146)});
+    }
+    if (game.scene == Scene::WorldEnding || game.scene == Scene::Expired) {
+        media.sprite({"world_warning", 1}, width / 2.0f, height / 2.0f);
+        const auto floodY = game.scene == Scene::Expired ? 0.0f :
+                            height / 2.0f - static_cast<float>(game.worldFloodHeight());
+        media.sprite({"world_flood", 1}, width / 2.0f, floodY);
+        if (touch && game.scene == Scene::WorldEnding) drawTouchControls(media, game.power);
+        SDL_RenderPresent(renderer);
+        return;
     }
     const double remaining = game.finalNightSeconds();
     if (remaining >= 0) {
@@ -493,27 +548,18 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         fill(renderer, {width / 2.0f - 88, 31, static_cast<float>(176 * std::clamp(game.dragonHealth / limit, 0.0, 1.0)), 6},
              {215, 61, 70, 255});
     }
-    if (game.paused || game.scene == Scene::Intro || game.scene == Scene::Clear ||
-        game.scene == Scene::Ending || game.scene == Scene::Expired) {
+    if (game.paused || game.scene == Scene::Intro || game.scene == Scene::Clear) {
         fill(renderer, {0, 0, width, height}, {10, 15, 31, 205});
         if (game.paused) {
             centered(renderer, 105, "Paused");
             drawMenuButtons(renderer, game, menu);
         } else if (game.scene == Scene::Intro) {
             media.backdrop({"ending", 1}, false);
-        } else if (game.scene == Scene::Clear) {
-            centered(renderer, 168, "Level clear");
         } else {
-            if (game.scene == Scene::Ending) media.sprite({"ending", 2}, width / 2.0f, 94, 0.28f);
-            centered(renderer, 150, game.scene == Scene::Ending ? "Campaign complete" : "The world ran out of time");
-            drawMenuButtons(renderer, game, menu);
+            centered(renderer, 168, "Level clear");
         }
     } else if (touch) {
-        media.fitted({"touch_button", 1}, leftButton);
-        media.fitted({"touch_button", 2}, rightButton);
-        media.fitted({"touch_button", 3}, jumpButton);
-        media.fitted({"touch_button", 4}, downButton);
-        if (game.power == Power::Full) media.fitted({"touch_button", 5}, fireButton);
+        drawTouchControls(media, game.power);
     }
     if (game.scene == Scene::Play && !game.paused) {
         fill(renderer, pauseButton, {10, 15, 31, 160});
@@ -528,7 +574,7 @@ void updateAudio(Audio& audio, Campaign& game) {
     float dayGain = 0, nightGain = 0, pitch = 1;
     constexpr float musicVolume = 0.25f;
     if (!game.paused && (game.scene == Scene::Title || game.scene == Scene::Intro)) {
-        dayTrack = {"title_sound", 3};
+        dayTrack = {"day", 4};
         dayGain = musicVolume;
     } else if (!game.paused && game.scene == Scene::Play) {
         if (game.special()) {
@@ -552,6 +598,8 @@ void updateAudio(Audio& audio, Campaign& game) {
     }
     audio.loop(audio.dayMusic, dayTrack, dayGain, pitch);
     audio.loop(audio.nightMusic, nightTrack, nightGain, pitch);
+    if (audio.sequence && game.scene != Scene::Death && game.scene != Scene::Expired &&
+        MIX_TrackPlaying(audio.sequence.get())) MIX_StopTrack(audio.sequence.get(), 0);
     for (const auto sound : game.sounds) {
         switch (sound) {
         case Sound::Jump: audio.play({"player_sound", game.power == Power::Small ? 2 : 3}); break;
@@ -561,7 +609,15 @@ void updateAudio(Audio& audio, Campaign& game) {
         case Sound::FireballHit: audio.play({"dragon_sound", 2}); break;
         case Sound::Stomp: audio.play({"player_sound", 4}); break;
         case Sound::Pipe: audio.play({"pipe_sound", 2}); break;
-        case Sound::Death: audio.play({"player_sound", 1}); break;
+        case Sound::Death:
+            audio.play({"death_sound", 1});
+            audio.playSequence({"player_sound", 1}, std::exp2(90.0f / 120));
+            break;
+        case Sound::WorldHit:
+            audio.play({"death_sound", 1});
+            audio.playSequence({"death_sound", 3});
+            break;
+        case Sound::GameOver: audio.playSequence({"game_over_sound", 3}); break;
         case Sound::Clear: audio.play({"goal_sound", 4}); break;
         case Sound::Dragon: audio.play({"dragon_sound", 1}); break;
         case Sound::DragonDefeated: audio.play({"dragon_sound", 2}); break;
@@ -687,6 +743,16 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         auto pauseButtons = testMenu.buttons(menuGame);
         if (!testMenu.activate(menuGame, pauseButtons[0]) || menuGame.paused) return 1;
         if (testMenu.activate(menuGame, titleButtons.back())) return 1;
+        game.scene = Scene::Death;
+        draw(media, game, {}, false);
+        game.scene = Scene::WorldEnding;
+        draw(media, game, {}, true);
+        game.scene = Scene::Expired;
+        game.elapsed = Campaign::worldEchoSeconds + 1;
+        draw(media, game, {}, false);
+        game.scene = Scene::Ending;
+        game.elapsed = Campaign::endingFadeSeconds / 2;
+        draw(media, game, {}, false);
         return 0;
     }
 
@@ -757,8 +823,9 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
                                         event.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN))) {
                     menu.navigate(buttons, 1);
                 }
-            } else if (key == SDL_SCANCODE_ESCAPE || InputSystem::isPauseToggleEvent(event) ||
-                       (game.scene == Scene::Play && pointerDown && SDL_PointInRectFloat(&pointer, &pauseButton))) {
+            } else if ((game.scene == Scene::Play || game.scene == Scene::Intro) &&
+                       (key == SDL_SCANCODE_ESCAPE || InputSystem::isPauseToggleEvent(event) ||
+                        (game.scene == Scene::Play && pointerDown && SDL_PointInRectFloat(&pointer, &pauseButton)))) {
                 game.paused = true;
                 menu.focus = 0;
                 touch.points.clear();
@@ -771,7 +838,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         for (unsigned tick = 0; tick < ticks; ++tick) {
             const auto before = game.scene;
             game.tick(held);
-            if (before == Scene::Ending && game.scene == Scene::Title) menu.focus = 0;
+            if (before != Scene::Title && game.scene == Scene::Title) menu.focus = 0;
         }
         updateAudio(media.audio, game);
         draw(media, game, menu, touch.visible);

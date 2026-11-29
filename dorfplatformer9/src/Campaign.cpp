@@ -12,6 +12,8 @@ namespace {
 constexpr double invincibilityDuration = 12 * 165879.0 / 48000; // Twelve Jungle loops.
 constexpr double tickSeconds = SimulationClock::tickSeconds;
 constexpr double clockStep = 0.0513;
+const double deathSoundSeconds = 411311.0 / 48000 / std::exp2(90.0 / 120);
+constexpr double gameOverSeconds = 760367.0 / 48000;
 constexpr double daylightLength = 1320 * clockStep;
 constexpr double sunset = 100 * clockStep;
 constexpr double nightLength = 840 * clockStep;
@@ -118,6 +120,10 @@ double Campaign::finalNightSeconds() const {
     return std::max(0.0, remaining) / (clockStep * 60);
 }
 
+double Campaign::worldFloodHeight() const {
+    return -200 + elapsed * (0.7 / clockStep);
+}
+
 void Campaign::changeScene(Scene next) {
     scene = next;
     elapsed = 0;
@@ -143,7 +149,7 @@ void Campaign::start(int selected) {
 void Campaign::resetActors() {
     actors.clear();
     for (const auto& object : level().objects) {
-        if ((object.type == 15 || object.type == 24 || object.type == 25) &&
+        if ((object.type == 15 || object.type == 24) &&
             (object.position.y > 400) == (upper != 0)) {
             actors.push_back({object.position, object.type, -1, 0, 0, object.type == 24 ? 3 : 1});
         }
@@ -279,6 +285,10 @@ void Campaign::damage() {
 }
 
 void Campaign::die() {
+    specialRemaining = 0;
+    player.y = std::max(player.y, upper - 175.0);
+    velocity = {0, player.y - upper > 100 ? 11.0 : 15.0};
+    deathStepTime = 0;
     sounds.push_back(Sound::Death);
     changeScene(Scene::Death);
 }
@@ -331,13 +341,18 @@ void Campaign::updateActors() {
     for (auto& actor : actors) {
         actor.cooldown = std::max(0.0, actor.cooldown - tickSeconds);
         if (actor.health <= 0 || std::abs(actor.position.x - camera) > 425) continue;
-        Point motion{actor.direction * (actor.type == 24 ? 3.0 : 2.0), actor.velocityY};
+        const bool guard = actor.type == 24;
+        Point motion{guard ? 0.0 : actor.direction * 2.0, actor.velocityY};
         eject(actor.position, motion, 10, 23, -actor.direction);
         actor.velocityY = std::max(-22.0, motion.y - 1.96);
         move(actor.position, actor.velocityY, false, 10, 23);
-        double walk = motion.x;
-        move(actor.position, walk, true, 10, 23);
-        if (walk == 0) actor.direction *= -1;
+        if (guard) {
+            if (actor.velocityY == 0) actor.velocityY = 13;
+        } else {
+            double walk = motion.x;
+            move(actor.position, walk, true, 10, 23);
+            if (walk == 0) actor.direction *= -1;
+        }
         if (actor.position.y < upper - 300) {
             actor.health = 0;
             actor.cooldown = 0;
@@ -347,7 +362,8 @@ void Campaign::updateActors() {
         if ((player.y > actor.position.y + 12 && velocity.y < 0) || bounceProtectionTicks > 0 || special()) {
             if (actor.cooldown > 0) continue;
             --actor.health;
-            actor.cooldown = actor.type == 15 ? 0.5 : 0.22;
+            actor.stomped = actor.health == 0 && !special();
+            actor.cooldown = actor.type == 15 ? (actor.stomped ? 0.8 : 0.5) : 0.22;
             bounce(actor.type == 24 ? 14 : 15);
         } else {
             damage();
@@ -560,7 +576,14 @@ void Campaign::tick(Controls controls) {
         changeScene(Scene::Play);
         return;
     case Scene::Death:
-        if (elapsed >= 1.15) {
+        if (player.y >= upper - 210) {
+            deathStepTime += tickSeconds;
+            while (deathStepTime >= clockStep) {
+                deathStepTime -= clockStep;
+                player.y += --velocity.y;
+            }
+        }
+        if (elapsed >= deathSoundSeconds && player.y < upper - 210) {
             power = Power::Big;
             specialRemaining = 0;
             spawn();
@@ -580,9 +603,22 @@ void Campaign::tick(Controls controls) {
         }
         return;
     case Scene::Ending:
-        if (elapsed >= 200 * tickSeconds + 1) changeScene(Scene::Title);
+        if (elapsed >= endingFadeSeconds + 1) changeScene(Scene::Title);
+        return;
+    case Scene::WorldEnding:
+        if (playerMovementPhase == 0) updatePlayer(controls);
+        playerMovementPhase ^= 1;
+        if (!dragonActive()) camera = std::max(0.0, player.x);
+        if (worldFloodHeight() >= player.y - upper) {
+            sounds.push_back(Sound::WorldHit);
+            changeScene(Scene::Expired);
+        }
         return;
     case Scene::Expired:
+        if (elapsed >= worldEchoSeconds + gameOverSeconds + 5) changeScene(Scene::Title);
+        else if (elapsed >= worldEchoSeconds && elapsed - tickSeconds < worldEchoSeconds) {
+            sounds.push_back(Sound::GameOver);
+        }
         return;
     case Scene::Play:
         break;
@@ -595,7 +631,7 @@ void Campaign::tick(Controls controls) {
         if (day() != previousDay) sounds.push_back(Sound::NewDay);
     }
     if (worldTime >= campaignLength) {
-        changeScene(Scene::Expired);
+        changeScene(Scene::WorldEnding);
         return;
     }
     invincible = std::max(0.0, invincible - tickSeconds);
@@ -657,7 +693,8 @@ bool checkCampaign(const Levels& levels) {
     movement.player = {40, 20};
     movement.velocity.y = -2;
     movement.tick({});
-    if (movement.velocity.y != 32 || movement.actors.front().health != 0) return false;
+    if (movement.velocity.y != 32 || movement.actors.front().health != 0 ||
+        !movement.actors.front().stomped || movement.actors.front().cooldown <= 0.5) return false;
     for (int tick = 1; tick <= 15; ++tick) {
         movement.player = {0, 0};
         movement.velocity = {};
@@ -769,6 +806,16 @@ bool checkCampaign(const Levels& levels) {
     for (int frame = 0; frame < 125; ++frame) game.tick({});
     if (game.levelIndex != 4 || game.special() || game.worldTime >= 0) return false;
 
+    Levels guardLevels = levels;
+    guardLevels[0].objects = {{{0, -18}, 29}, {{0, 0}, 24}, {{0, 0}, 25}};
+    Campaign guardTest(guardLevels);
+    guardTest.collision[29].push_back({-18, 18, -18, 18});
+    guardTest.start();
+    guardTest.scene = Scene::Play;
+    for (int i = 0; i < 3; ++i) guardTest.tick({});
+    if (guardTest.actors.size() != 1 || guardTest.actors.front().position.x != 0 ||
+        guardTest.actors.front().position.y <= 0) return false;
+
     Levels ejectionLevels = levels;
     ejectionLevels[0].objects = {{{0, 0}, 29}, {{36, 0}, 29}, {{36, 0}, 15}};
     Campaign ejection(ejectionLevels);
@@ -874,7 +921,7 @@ bool checkCampaign(const Levels& levels) {
     loaded.player.y = -301;
     loaded.tick({});
     if (loaded.scene != Scene::Death) return false;
-    for (int frame = 0; frame < 72; ++frame) loaded.tick({});
+    for (int frame = 0; frame < 340; ++frame) loaded.tick({});
     if (loaded.scene != Scene::Play || loaded.levelIndex != 0 || loaded.power != Power::Big) return false;
     loaded.start();
     loaded.scene = Scene::Play;
@@ -911,5 +958,14 @@ bool checkCampaign(const Levels& levels) {
     if (loaded.day() != 2 || loaded.sounds.empty() || loaded.sounds.front() != Sound::NewDay) return false;
     loaded.worldTime = campaignLength;
     loaded.tick({});
-    return loaded.scene == Scene::Expired;
+    if (loaded.scene != Scene::WorldEnding || loaded.worldFloodHeight() != -200) return false;
+    loaded.player.y = -201;
+    loaded.tick({});
+    if (loaded.scene != Scene::Expired) return false;
+    for (int frame = 0; frame < 1800; ++frame) loaded.tick({});
+    if (loaded.scene != Scene::Title) return false;
+    game.scene = Scene::Ending;
+    game.elapsed = 0;
+    for (int frame = 0; frame < 720; ++frame) game.tick({});
+    return game.scene == Scene::Title;
 }
