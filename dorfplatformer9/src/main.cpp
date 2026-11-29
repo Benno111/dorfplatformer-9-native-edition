@@ -26,6 +26,11 @@ constexpr bool ios = true;
 #else
 constexpr bool ios = false;
 #endif
+#if defined(SDL_PLATFORM_LINUX)
+constexpr bool nativeGameplay = true;
+#else
+constexpr bool nativeGameplay = ios;
+#endif
 constexpr float redPipeYOffset = 3;
 constexpr Uint64 frameBudget(Uint64 framesPerSecond) {
     return (SDL_NS_PER_SECOND + framesPerSecond - 1) / framesPerSecond;
@@ -912,7 +917,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     if (!TTF_Init()) throw std::runtime_error(SDL_GetError());
     SDL_SetRenderVSync(renderer, SDL_RENDERER_VSYNC_DISABLED);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    Media media(renderer, ios || smoke);
+    Media media(renderer, nativeGameplay || smoke);
     media.load(root, game, smoke);
 
     if (smoke) {
@@ -930,6 +935,8 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
         fill(renderer, {0, 0, pauseButton.x + 2, height}, {255, 255, 255, 255});
+        // At 2x presentation scale, this line occupies exactly one output pixel.
+        fill(renderer, {100, 100, 0.5f, 2}, {0, 0, 0, 255});
         media.pauseBlur.composite(renderer, &pauseButton);
         Owned<SDL_Surface, SDL_DestroySurface> blurPixels(
             SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
@@ -940,6 +947,11 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         if (!SDL_ReadSurfacePixel(blurPixels.get(), edge - 1, middle, &outside, nullptr, nullptr, nullptr) ||
             !SDL_ReadSurfacePixel(blurPixels.get(), edge, middle, &inside, nullptr, nullptr, nullptr) ||
             outside != 255 || inside == 0 || inside == 255) return 1;
+        for (int x = 199; x <= 201; ++x) {
+            Uint8 red = 0;
+            if (!SDL_ReadSurfacePixel(blurPixels.get(), x, 201, &red, nullptr, nullptr, nullptr) ||
+                red != (x == 200 ? 0 : 255)) return 1;
+        }
         const auto& titleArt = media.images.at({"menu", 1});
         if (titleArt.w != 480 || titleArt.h != 360 || media.menuArt.fontPath.empty()) return 1;
         draw(media, game, {}, false);
