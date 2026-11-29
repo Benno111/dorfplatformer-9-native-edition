@@ -19,9 +19,9 @@ namespace fs = std::filesystem;
 constexpr int width = 640;
 constexpr int height = 360;
 constexpr float redPipeYOffset = 3;
-constexpr Uint64 renderFramesPerSecond = 30;
-constexpr Uint64 renderFrameBudget =
-    (SDL_NS_PER_SECOND + renderFramesPerSecond - 1) / renderFramesPerSecond;
+constexpr Uint64 frameBudget(Uint64 framesPerSecond) {
+    return (SDL_NS_PER_SECOND + framesPerSecond - 1) / framesPerSecond;
+}
 using Key = std::pair<std::string, int>;
 
 template<class T, auto destroy>
@@ -207,9 +207,12 @@ struct PauseBlur {
         SDL_RenderTexture(renderer, blurred && !button ? layers.back().get() : layers.front().get(),
                           nullptr, nullptr);
         if (blurred && button) {
-            const float scale = 1.0f / (1 << (layers.size() - 1));
-            const SDL_FRect source{button->x * scale, button->y * scale, button->w * scale, button->h * scale};
-            SDL_RenderTexture(renderer, layers.back().get(), &source, button);
+            const SDL_Rect clip{static_cast<int>(button->x), static_cast<int>(button->y),
+                                static_cast<int>(button->w), static_cast<int>(button->h)};
+            if (SDL_SetRenderClipRect(renderer, &clip)) {
+                SDL_RenderTexture(renderer, layers.back().get(), nullptr, nullptr);
+            }
+            SDL_SetRenderClipRect(renderer, nullptr);
         }
     }
 };
@@ -740,6 +743,20 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         const auto fireColor = shiftHue(0, 255, 0, 128, -54);
         if (fireColor.r != 255 || fireColor.g >= 110 || fireColor.b != 0 || fireColor.a != 128) return 1;
         if (!media.audio.mixer || media.audio.clips.size() != media.soundCount) return 1;
+        if (!media.pauseBlur.begin(renderer)) return 1;
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        fill(renderer, {0, 0, pauseButton.x + 2, height}, {255, 255, 255, 255});
+        media.pauseBlur.composite(renderer, &pauseButton);
+        Owned<SDL_Surface, SDL_DestroySurface> blurPixels(
+            SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+        if (!blurPixels || SDL_RenderClipEnabled(renderer)) return 1;
+        const int edge = static_cast<int>(pauseButton.x * blurPixels->w / width);
+        const int middle = static_cast<int>((pauseButton.y + pauseButton.h / 2) * blurPixels->h / height);
+        Uint8 outside = 0, inside = 0;
+        if (!SDL_ReadSurfacePixel(blurPixels.get(), edge - 1, middle, &outside, nullptr, nullptr, nullptr) ||
+            !SDL_ReadSurfacePixel(blurPixels.get(), edge, middle, &inside, nullptr, nullptr, nullptr) ||
+            outside != 255 || inside == 0 || inside == 255) return 1;
         draw(media, game, {}, false);
         game.start();
         for (int i = 0; i < 120; ++i) game.tick({});
@@ -986,7 +1003,8 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         updateAudio(media.audio, game);
         draw(media, game, menu, touch.visible);
         const auto spent = SDL_GetTicksNS() - frameStart;
-        if (spent < renderFrameBudget) SDL_DelayNS(renderFrameBudget - spent);
+        const auto budget = frameBudget(game.scene == Scene::Death ? 60 : 30);
+        if (spent < budget) SDL_DelayNS(budget - spent);
     }
     return 0;
 }

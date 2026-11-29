@@ -132,7 +132,7 @@ private:
     unsigned dragonDrops = 0;
     unsigned meteorDrops = 0;
     int meteorCooldown = 0;
-    double deathStepTime = 0;
+    double deathStartY = 0;
 
     void spawn();
     void resetActors();

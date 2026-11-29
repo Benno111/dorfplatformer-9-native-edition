@@ -307,7 +307,7 @@ void Campaign::die() {
     specialRemaining = 0;
     player.y = std::max(player.y, upper - 175.0);
     velocity = {0, player.y - upper > 100 ? 11.0 : 15.0};
-    deathStepTime = 0;
+    deathStartY = player.y;
     sounds.push_back(Sound::Death);
     changeScene(Scene::Death);
 }
@@ -634,11 +634,9 @@ void Campaign::tick(Controls controls) {
         return;
     case Scene::Death:
         if (player.y >= upper - 210) {
-            deathStepTime += tickSeconds;
-            while (deathStepTime >= clockStep) {
-                deathStepTime -= clockStep;
-                player.y += --velocity.y;
-            }
+            // Evaluate the original death arc at the current simulation time.
+            const double steps = elapsed / clockStep;
+            player.y = deathStartY + steps * (velocity.y - (steps + 1) / 2);
         }
         if (elapsed >= deathSoundSeconds && player.y < upper - 210) {
             power = Power::Big;
@@ -993,6 +991,13 @@ bool checkCampaign(const Levels& levels) {
     loaded.player.y = -301;
     loaded.tick({});
     if (loaded.scene != Scene::Death) return false;
+    const double deathStart = loaded.player.y;
+    for (int tick = 0; tick < 4; ++tick) {
+        const double previousY = loaded.player.y;
+        loaded.tick({});
+        if (loaded.player.y <= previousY) return false;
+    }
+    if (loaded.player.y - deathStart < 14 || loaded.player.y - deathStart > 19) return false;
     for (int frame = 0; frame < 340; ++frame) loaded.tick({});
     if (loaded.scene != Scene::Play || loaded.levelIndex != 0 || loaded.power != Power::Big) return false;
     loaded.start();
