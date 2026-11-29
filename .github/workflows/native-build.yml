@@ -45,10 +45,10 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libpulse-dev libudev-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libdecor-0-dev
-      - name: Install NSIS
+          sudo apt-get install -y ffmpeg libasound2-dev libpulse-dev libudev-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libdecor-0-dev
+      - name: Install FFmpeg and NSIS
         if: runner.os == 'Windows'
-        run: choco install nsis --yes --no-progress
+        run: choco install ffmpeg nsis --yes --no-progress
       - name: Configure
         env:
           DORF_ARCH: ${{ matrix.arch }}
@@ -94,6 +94,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install Android SDK tools
         run: |
           sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -147,6 +149,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install FFmpeg
+        run: brew install ffmpeg
       - name: Build iOS app
         env:
           DORF_IOS_SDK: ${{ matrix.sdk }}

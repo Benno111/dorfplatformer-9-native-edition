@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import unicodedata
 import xml.etree.ElementTree as ET
 
@@ -30,6 +32,9 @@ def filename_part(name):
 
 
 def import_reference(samples, output):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("Install FFmpeg with libvorbis support and add it to PATH")
     project = json.loads((samples / "source/project.json").read_text(encoding="utf-8"))
     levels_path = samples / "documentation/port_reference/levels.json"
     levels = json.loads(levels_path.read_text(encoding="utf-8"))
@@ -85,7 +90,7 @@ def import_reference(samples, output):
             fields = line.split()
             if len(fields) >= 4 and fields[0] in {"image", "sound"}:
                 filename = fields[3]
-                if re.fullmatch(r"[a-z0-9-]+\.(png|svg|wav)", filename):
+                if re.fullmatch(r"[a-z0-9-]+\.(png|svg|wav|ogg)", filename):
                     old_files.add(filename)
 
     new_files = set()
@@ -106,7 +111,7 @@ def import_reference(samples, output):
                     source = samples / "assets" / source_folder / original
                     if group == "hud_digit" or (group == "hud_day" and index <= 3):
                         source = Path(__file__).resolve().parents[1] / "art" / "hud" / original
-                    suffix = source.suffix
+                    suffix = ".ogg" if kind == "sound" else source.suffix
                     if kind == "image":
                         pivot_x, pivot_y, resolution = (asset[key] for key in
                                                        ("rotationCenterX", "rotationCenterY",
@@ -147,7 +152,20 @@ def import_reference(samples, output):
                         (kind, identity), (filename, orientation)
                     )
                     if canonical == filename and filename not in new_files:
-                        (output / filename).write_bytes(content)
+                        destination = output / filename
+                        if kind == "sound":
+                            pending_audio = destination.with_suffix(".ogg.tmp")
+                            try:
+                                subprocess.run([
+                                    ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                                    "-i", str(source), "-map", "0:a:0", "-map_metadata", "-1",
+                                    "-c:a", "libvorbis", "-q:a", "5", "-f", "ogg", str(pending_audio),
+                                ], check=True)
+                                pending_audio.replace(destination)
+                            finally:
+                                pending_audio.unlink(missing_ok=True)
+                        else:
+                            destination.write_bytes(content)
                         new_files.add(filename)
                     fields = [kind, group, index, canonical]
                     if kind == "image":
