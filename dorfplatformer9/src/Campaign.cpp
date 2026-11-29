@@ -192,6 +192,59 @@ bool Campaign::blocked(const Box& bounds) const {
     return false;
 }
 
+void Campaign::eject(Point& point, Point& speed, double halfWidth, double height,
+                     int preferredDirection) const {
+    const Box bounds{point.x - halfWidth, point.x + halfWidth, point.y, point.y + height};
+    if (!blocked(bounds)) return;
+
+    // Each overlapping tile rules out an interval of entity positions on
+    // either axis. Merge the intervals around the entity so a push clears
+    // the entire connected obstruction, including adjacent tiles.
+    using Interval = std::pair<double, double>;
+    std::vector<Interval> horizontal, vertical;
+    for (const auto& object : level().objects) {
+        const auto [x, y] = object.position;
+        for (const auto& shape : collision[object.type]) {
+            const Box tile{x + shape.left, x + shape.right, y + shape.bottom, y + shape.top};
+            if (bounds.bottom < tile.top && bounds.top > tile.bottom) {
+                horizontal.emplace_back(tile.left - halfWidth, tile.right + halfWidth);
+            }
+            if (bounds.left < tile.right && bounds.right > tile.left) {
+                vertical.emplace_back(tile.bottom - height, tile.top);
+            }
+        }
+    }
+    const auto escapeInterval = [](std::vector<Interval>& intervals, double origin) {
+        std::sort(intervals.begin(), intervals.end());
+        if (intervals.empty()) return Interval{origin, origin};
+        auto merged = intervals.front();
+        for (const auto& interval : intervals) {
+            if (interval.first < merged.second) {
+                merged.second = std::max(merged.second, interval.second);
+                continue;
+            }
+            if (merged.first < origin && origin < merged.second) return merged;
+            if (interval.first >= origin) return Interval{origin, origin};
+            merged = interval;
+        }
+        return merged.first < origin && origin < merged.second ? merged : Interval{origin, origin};
+    };
+
+    const auto [left, right] = escapeInterval(horizontal, point.x);
+    const auto [down, up] = escapeInterval(vertical, point.y);
+    const double horizontalExit = point.x - left == right - point.x
+        ? (preferredDirection < 0 ? left : right)
+        : (point.x - left < right - point.x ? left : right);
+    const double verticalExit = up - point.y <= point.y - down ? up : down;
+    if (std::abs(verticalExit - point.y) <= std::abs(horizontalExit - point.x)) {
+        point.y = verticalExit;
+        speed.y = 0;
+    } else {
+        point.x = horizontalExit;
+        speed.x = 0;
+    }
+}
+
 void Campaign::move(Point& point, double& speed, bool horizontal, double halfWidth, double height) {
     // Scratch rounds half ties toward positive infinity. Movement still uses the sign of velocity.
     const double distance = horizontal ? std::abs(std::floor(speed + 0.5)) : std::floor(std::abs(speed) + 0.5);
@@ -280,9 +333,11 @@ void Campaign::updateActors() {
     for (auto& actor : actors) {
         actor.cooldown = std::max(0.0, actor.cooldown - tickSeconds);
         if (actor.health <= 0 || std::abs(actor.position.x - camera) > 425) continue;
-        actor.velocityY = std::max(-22.0, actor.velocityY - 1.96);
+        Point motion{actor.direction * (actor.type == 24 ? 3.0 : 2.0), actor.velocityY};
+        eject(actor.position, motion, 10, 23, -actor.direction);
+        actor.velocityY = std::max(-22.0, motion.y - 1.96);
         move(actor.position, actor.velocityY, false, 10, 23);
-        double walk = actor.direction * (actor.type == 24 ? 3.0 : 2.0);
+        double walk = motion.x;
         move(actor.position, walk, true, 10, 23);
         if (walk == 0) actor.direction *= -1;
         if (actor.position.y < upper - 300) {
@@ -444,22 +499,23 @@ void Campaign::updatePlayer(Controls controls) {
     if (!jumpWasHeld) jumpHoldTicks = 0;
     const int currentTheme = theme();
     const bool wantsCrouch = controls.down && power != Power::Small && currentTheme != 4;
-    const bool needsClearance = crouched && blocked({
-        player.x - 10, player.x + 10, player.y, player.y + playerHeight(power, false)
-    });
-    crouched = wantsCrouch || needsClearance;
-    if (crouched) {
-        controls.move = 0;
-        controls.jump = false;
-    }
-    jumpWasHeld = controls.jump;
-    const double height = playerHeight(power, crouched);
     const double width = power == Power::Small ? 5.0 : 10.0;
+    const double standingHeight = playerHeight(power, false);
+    const double crouchHeight = playerHeight(power, true);
+    const bool needsClearance = power != Power::Small && currentTheme != 4 &&
+        blocked({player.x - width, player.x + width, player.y, player.y + standingHeight}) &&
+        !blocked({player.x - width, player.x + width, player.y, player.y + crouchHeight});
+    crouched = wantsCrouch || needsClearance;
+    if (wantsCrouch) controls.move = 0;
+    if (crouched) controls.jump = false;
+    jumpWasHeld = controls.jump;
+    const double height = crouched ? crouchHeight : standingHeight;
 
     if (player.x < -240) {
         player.x = -220;
         velocity.x = 18;
     }
+    eject(player, velocity, width, height, -facing);
     velocity.y -= backdropIndex() == 3 ? 1.0 : 1.96;
     if (currentTheme == 4) velocity.y = controls.jump ? 4 : std::max(-4.0, velocity.y);
     const bool rising = velocity.y > 0;
@@ -496,6 +552,8 @@ void Campaign::tick(Controls controls) {
         upper = pipeExit.y > 400 ? 1100 : 0;
         player = {pipeExit.x, pipeExit.y + 24};
         velocity = {};
+        crouched = false;
+        eject(player, velocity, power == Power::Small ? 5 : 10, playerHeight(power, false), -facing);
         camera = std::max(0.0, player.x);
         grounded = false;
         jumpHoldTicks = 0;
@@ -734,6 +792,32 @@ bool checkCampaign(const Levels& levels) {
     if (game.scene != Scene::Clear || game.unlocked != 6) return false;
     for (int frame = 0; frame < 125; ++frame) game.tick({});
     if (game.levelIndex != 4 || game.special() || game.worldTime >= 0) return false;
+
+    Levels ejectionLevels = levels;
+    ejectionLevels[0].objects = {{{0, 0}, 29}, {{36, 0}, 29}, {{36, 0}, 15}};
+    Campaign ejection(ejectionLevels);
+    ejection.collision[29].push_back({-18, 18, -18, 18});
+    ejection.start();
+    ejection.scene = Scene::Play;
+    ejection.player = {2, 0};
+    ejection.tick({});
+    if (ejection.player.y != 18 || !ejection.grounded || ejection.actors.front().position.y != 18) return false;
+
+    ejectionLevels[0].objects = {{{0, 0}, 29}, {{36, 0}, 29}};
+    ejection.collision[29] = {{-18, 18, -60, 60}};
+    ejection.start();
+    ejection.scene = Scene::Play;
+    ejection.player = {18, 0};
+    ejection.tick({});
+    if (ejection.player.x != -28) return false;
+
+    ejectionLevels[0].objects = {{{0, -18}, 29}, {{0, 48}, 29}};
+    ejection.collision[29] = {{-18, 18, -18, 18}};
+    ejection.start();
+    ejection.scene = Scene::Play;
+    ejection.player = {0, 0};
+    ejection.tick({1, false, false});
+    if (!ejection.crouched || ejection.player.x != 4 || ejection.player.y != 0) return false;
 
     Levels poweredLevels = levels;
     poweredLevels[0].objects = {{{0, 12}, 6}, {{0, 12}, 7}};

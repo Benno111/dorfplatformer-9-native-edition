@@ -127,6 +127,8 @@ private:
     void changeScene(Scene next);
     void move(Point& point, double& speed, bool horizontal, double halfWidth, double height);
     bool blocked(const Box& bounds) const;
+    void eject(Point& point, Point& speed, double halfWidth, double height,
+               int preferredDirection) const;
     void interact(Controls controls);
     void updatePlayer(Controls controls);
     void updateActors();
