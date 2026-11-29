@@ -30,7 +30,7 @@ Levels loadLevels(const std::filesystem::path& path);
 
 enum class Power : int { Small, Big, Full };
 enum class Scene { Title, Intro, Play, Pipe, Death, Clear, Ending, Expired };
-enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, FireballHit, PowerUp };
+enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, FireballHit, PowerUp, NewDay };
 
 struct Controls {
     float move = 0;
@@ -64,9 +64,8 @@ struct Campaign {
     const Levels& levels;
     Scene scene = Scene::Title;
     int levelIndex = 0;
-    int unlocked = 0;
     int upper = 0;
-    Power power = Power::Full;
+    Power power = Power::Small;
     Point player;
     Point velocity;
     double camera = 0;
@@ -106,8 +105,6 @@ struct Campaign {
     const Level& level() const { return levels.at(levelIndex); }
     void start(int selected = 0);
     void tick(Controls controls);
-    bool importSave(std::string_view code);
-    std::string exportSave() const;
 
 private:
     Point pipeExit;

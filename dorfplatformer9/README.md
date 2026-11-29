@@ -66,15 +66,15 @@ The simulator ZIP contains a `.app` for an arm64 simulator. The device IPA conta
 
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
-| Navigate menus and select unlocked levels | Arrow keys or Tab, then Enter | D-pad, then A |
+| Navigate menus | Arrow keys or Tab, then Enter | D-pad, then A |
 | Move | A / D or Left / Right | Left stick or D-pad |
 | Jump | W or Up | A or B |
 | Crouch and enter pipes | S or Down | Down |
 | Fireball (full power) | X or Space | X or Y |
 | Pause | Esc | Start or Back |
 
-Gameplay uses a 16:9 viewport. The original day indicator and final-night timer use vector outlines of the source lettering. The larger original touch button sprites appear during gameplay after touch input. Progress saves locally. At the title screen, F5 copies a compatible save code and F9 imports one. Import uses the original progression and power fields. Legacy map coordinates and costume fields have no native equivalent and export with default values.
+Gameplay uses a 16:9 viewport. The original day indicator and final-night timer use vector outlines of the source lettering. The larger original touch button sprites appear during gameplay after touch input. Play starts a fresh campaign at Level 1, Day 1, in mini form. Campaign progress lasts for the current run.
 
 The native campaign implements sequential progression, both pipe layers, the level-one shortcut, the day-two gate in level six, death and retry, power changes, the world clock, and a three-phase dragon encounter. Collision masks are sampled from the imported tile artwork. Actor behavior, timing and presentation are native approximations of the reference, and the Scratch editor and optional map are outside this build.
 
-The Linux headless tests cover asset decoding, rendering each level, starting movement and jumping, campaign transitions, all 20 pipe pairs, save-code validation, replay unlock behavior, day reset, dragon phase transitions and world expiry. A full playthrough against the original TurboWarp runtime has not been verified.
+The Linux headless tests cover asset decoding, rendering each level, starting movement and jumping, campaign transitions, all 20 pipe pairs, fresh campaign startup, day reset, dragon phase transitions and world expiry. A full playthrough against the original TurboWarp runtime has not been verified.

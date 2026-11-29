@@ -2,7 +2,6 @@
 #include "SimulationClock.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <SDL3/SDL.h>
 
@@ -31,13 +30,6 @@ bool overlaps(const Box& a, const Box& b, Point offset) {
 
 double playerHeight(Power power, bool crouched) {
     return power == Power::Small ? 22 : (crouched ? 25 : 43);
-}
-
-int readInt(std::string_view value, int fallback) {
-    int result = 0;
-    const auto end = value.data() + value.size();
-    auto parsed = std::from_chars(value.data(), end, result);
-    return parsed.ec == std::errc{} && parsed.ptr == end ? result : fallback;
 }
 }
 
@@ -109,11 +101,12 @@ float Campaign::darkness() const {
 bool Campaign::night() const {
     const double start = (day() - 1) * (dayLength + dawnLength);
     const double localTime = worldTime - start;
-    return (day() > 1 && localTime < 0) || localTime >= daylightLength;
+    return (day() > 1 && localTime < -dawnLength / 2) || localTime >= daylightLength;
 }
 
 float Campaign::clockProgress() const {
     const double localTime = worldTime - (day() - 1) * (dayLength + dawnLength);
+    if (localTime < 0) return night() ? 1.0f : 0.0f;
     const double progress = night() ? (localTime - daylightLength - sunset) / nightLength
                                     : localTime / daylightLength;
     return static_cast<float>(std::clamp(progress, 0.0, 1.0));
@@ -136,6 +129,7 @@ void Campaign::changeScene(Scene next) {
 
 void Campaign::start(int selected) {
     levelIndex = std::clamp(selected, 0, 5);
+    power = Power::Small;
     worldTime = -6;
     specialRemaining = 0;
     paused = false;
@@ -290,7 +284,6 @@ void Campaign::die() {
 }
 
 void Campaign::finish(int next) {
-    if (unlocked == levelIndex) ++unlocked;
     clearNext = next;
     sounds.push_back(Sound::Clear);
     changeScene(Scene::Clear);
@@ -596,7 +589,11 @@ void Campaign::tick(Controls controls) {
     }
 
     if (special()) specialRemaining = std::max(0.0, specialRemaining - tickSeconds);
-    else worldTime += tickSeconds;
+    else {
+        const int previousDay = day();
+        worldTime += tickSeconds;
+        if (day() != previousDay) sounds.push_back(Sound::NewDay);
+    }
     if (worldTime >= campaignLength) {
         changeScene(Scene::Expired);
         return;
@@ -622,31 +619,6 @@ void Campaign::tick(Controls controls) {
     if (scene != Scene::Play) return;
     interact(controls);
     downWasHeld = controls.down;
-}
-
-bool Campaign::importSave(std::string_view code) {
-    const auto start = code.find_first_not_of(" \t\r\n");
-    if (start == std::string_view::npos) return false;
-    code = code.substr(start, code.find_last_not_of(" \t\r\n") - start + 1);
-    std::array<std::string_view, 8> fields;
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-        const auto separator = code.find('|');
-        if ((separator == std::string_view::npos) != (i == fields.size() - 1)) return false;
-        fields[i] = code.substr(0, separator);
-        if (separator != std::string_view::npos) code.remove_prefix(separator + 1);
-    }
-    if (fields.front() != "[code]" || fields.back() != "[/code]") return false;
-    const int progress = readInt(fields[5], -1);
-    const auto powerIndex = std::string_view("NBF").find(fields[6]);
-    if (progress < 0 || progress > 6 || fields[6].size() != 1 || powerIndex > 2) return false;
-    unlocked = progress;
-    power = static_cast<Power>(powerIndex);
-    return true;
-}
-
-std::string Campaign::exportSave() const {
-    return "[code]|1|0|0|1|" + std::to_string(unlocked) + "|" +
-           "NBF"[static_cast<int>(power)] + "|[/code]";
 }
 
 bool checkCampaign(const Levels& levels) {
@@ -680,6 +652,7 @@ bool checkCampaign(const Levels& levels) {
     movementLevels[0].objects = {{{40, 0}, 15}, {{0, 12}, 7}};
     Campaign movement(movementLevels);
     movement.start();
+    movement.power = Power::Full;
     movement.scene = Scene::Play;
     movement.player = {40, 20};
     movement.velocity.y = -2;
@@ -778,7 +751,7 @@ bool checkCampaign(const Levels& levels) {
         game.upper = goal->position.y > 400 ? 1100 : 0;
         if (index == 5) game.dragonPhase = 4;
         game.tick({});
-        if (game.scene != Scene::Clear || game.unlocked != index + 1) return false;
+        if (game.scene != Scene::Clear) return false;
         for (int frame = 0; frame < 125; ++frame) game.tick({});
         if (index < 5 && game.levelIndex != index + 1) return false;
         if (index == 5 && game.scene != Scene::Ending) return false;
@@ -792,7 +765,7 @@ bool checkCampaign(const Levels& levels) {
         if (object.type == 19) game.player = {object.position.x, object.position.y + 65};
     }
     game.tick({});
-    if (game.scene != Scene::Clear || game.unlocked != 6) return false;
+    if (game.scene != Scene::Clear) return false;
     for (int frame = 0; frame < 125; ++frame) game.tick({});
     if (game.levelIndex != 4 || game.special() || game.worldTime >= 0) return false;
 
@@ -801,6 +774,7 @@ bool checkCampaign(const Levels& levels) {
     Campaign ejection(ejectionLevels);
     ejection.collision[29].push_back({-18, 18, -18, 18});
     ejection.start();
+    ejection.power = Power::Full;
     ejection.scene = Scene::Play;
     ejection.player = {2, 0};
     ejection.tick({});
@@ -809,6 +783,7 @@ bool checkCampaign(const Levels& levels) {
     ejectionLevels[0].objects = {{{0, 0}, 29}, {{36, 0}, 29}};
     ejection.collision[29] = {{-18, 18, -60, 60}};
     ejection.start();
+    ejection.power = Power::Full;
     ejection.scene = Scene::Play;
     ejection.player = {18, 0};
     ejection.tick({});
@@ -826,6 +801,7 @@ bool checkCampaign(const Levels& levels) {
     ejectionLevels[0].objects = {{{0, -18}, 29}, {{0, 48}, 29}};
     ejection.collision[29] = {{-18, 18, -18, 18}};
     ejection.start();
+    ejection.power = Power::Full;
     ejection.scene = Scene::Play;
     ejection.player = {0, 0};
     ejection.tick({1, false, false});
@@ -835,6 +811,7 @@ bool checkCampaign(const Levels& levels) {
     poweredLevels[0].objects = {{{0, 12}, 6}, {{0, 12}, 7}};
     Campaign powered(poweredLevels);
     powered.start();
+    powered.power = Power::Full;
     powered.scene = Scene::Play;
     powered.player = {0, 0};
     powered.tick({});
@@ -891,11 +868,7 @@ bool checkCampaign(const Levels& levels) {
     game.specialRemaining = invincibilityDuration;
     game.tick({});
     if (game.dragonPhase != 4 || !game.meteors.empty()) return false;
-    const auto code = game.exportSave();
     Campaign loaded(levels);
-    if (!loaded.importSave(code) || loaded.unlocked != 6 ||
-        loaded.importSave("[code]|1|0|0|1|999|F|[/code]") ||
-        loaded.importSave("[code]|1|0|0|1|1||[/code]")) return false;
     loaded.start();
     loaded.scene = Scene::Play;
     loaded.player.y = -301;
@@ -903,6 +876,39 @@ bool checkCampaign(const Levels& levels) {
     if (loaded.scene != Scene::Death) return false;
     for (int frame = 0; frame < 72; ++frame) loaded.tick({});
     if (loaded.scene != Scene::Play || loaded.levelIndex != 0 || loaded.power != Power::Big) return false;
+    loaded.start();
+    loaded.scene = Scene::Play;
+    if (loaded.power != Power::Small || loaded.levelIndex != 0 || loaded.day() != 1 ||
+        loaded.night() || loaded.darkness() != 0 || loaded.clockProgress() != 0) return false;
+    for (int day = 1; day <= 3; ++day) {
+        const double start = (day - 1) * (dayLength + dawnLength);
+        if (day > 1) {
+            loaded.worldTime = start - 0.75 * dawnLength;
+            if (loaded.day() != day || !loaded.night() || loaded.clockProgress() != 1 ||
+                std::abs(loaded.darkness() - 0.75f) > 0.001f) return false;
+            loaded.worldTime = start - 0.25 * dawnLength;
+            if (loaded.night() || loaded.clockProgress() != 0 ||
+                std::abs(loaded.darkness() - 0.25f) > 0.001f) return false;
+        }
+        loaded.worldTime = start + daylightLength / 2;
+        if (loaded.day() != day || loaded.night() ||
+            std::abs(loaded.clockProgress() - 0.5f) > 0.001f) return false;
+        loaded.worldTime = start + daylightLength + sunset / 2;
+        if (!loaded.night() || loaded.clockProgress() != 0 ||
+            std::abs(loaded.darkness() - 0.5f) > 0.001f) return false;
+        loaded.worldTime = start + daylightLength + sunset + nightLength / 2;
+        if (!loaded.night() || loaded.darkness() != 1 ||
+            std::abs(loaded.clockProgress() - 0.5f) > 0.001f ||
+            (loaded.finalNightSeconds() > 0) != (day == 3)) return false;
+    }
+    loaded.worldTime = dayLength - tickSeconds / 2;
+    loaded.sounds.clear();
+    loaded.paused = true;
+    loaded.tick({});
+    if (loaded.day() != 1 || !loaded.sounds.empty()) return false;
+    loaded.paused = false;
+    loaded.tick({});
+    if (loaded.day() != 2 || loaded.sounds.empty() || loaded.sounds.front() != Sound::NewDay) return false;
     loaded.worldTime = campaignLength;
     loaded.tick({});
     return loaded.scene == Scene::Expired;

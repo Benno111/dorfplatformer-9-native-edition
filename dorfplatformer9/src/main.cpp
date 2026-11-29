@@ -8,7 +8,6 @@
 #include <SDL3_mixer/SDL_mixer.h>
 
 #include <cmath>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -312,45 +311,27 @@ struct Touch {
     }
 };
 
-enum class MenuAction { Play, SelectLevel, Exit, Resume, Title, Back, StartLevel };
+enum class MenuAction { Play, Exit, Resume, Title };
 
 struct MenuButton {
     SDL_FRect rect;
     std::string label;
     MenuAction action;
-    int level = -1;
-    bool enabled = true;
 };
 
 struct MenuState {
-    bool levelPicker = false;
     int focus = 0;
 
     std::vector<MenuButton> buttons(const Campaign& game) const {
         constexpr float x = width / 2.0f - 108;
-        if (levelPicker) {
-            std::vector<MenuButton> result;
-            for (int level = 0; level < 6; ++level) {
-                const auto column = static_cast<float>(level % 3);
-                const auto row = static_cast<float>(level / 3);
-                const bool unlocked = level <= game.unlocked;
-                result.push_back({{width / 2.0f - 175 + 118 * column, 157 + 57 * row, 114, 46},
-                                  "1-" + std::to_string(level + 1) + (unlocked ? "" : " Locked"),
-                                  MenuAction::StartLevel, level, unlocked});
-            }
-            result.push_back({{x, 281, 216, 43}, "Back", MenuAction::Back});
-            return result;
-        }
         if (game.scene == Scene::Title) {
-            return {{{width / 2.0f - 195, 270, 126, 48}, "Play", MenuAction::Play},
-                    {{width / 2.0f - 63, 270, 126, 48}, "Level select", MenuAction::SelectLevel},
-                    {{width / 2.0f + 69, 270, 126, 48}, "Exit", MenuAction::Exit}};
+            return {{{width / 2.0f - 131, 270, 126, 48}, "Play", MenuAction::Play},
+                    {{width / 2.0f + 5, 270, 126, 48}, "Exit", MenuAction::Exit}};
         }
         if (game.paused) {
             return {{{x, 133, 216, 38}, "Resume", MenuAction::Resume},
-                    {{x, 178, 216, 38}, "Level select", MenuAction::SelectLevel},
-                    {{x, 223, 216, 38}, "Title screen", MenuAction::Title},
-                    {{x, 268, 216, 38}, "Exit", MenuAction::Exit}};
+                    {{x, 178, 216, 38}, "Title screen", MenuAction::Title},
+                    {{x, 223, 216, 38}, "Exit", MenuAction::Exit}};
         }
         if (game.scene == Scene::Ending || game.scene == Scene::Expired) {
             return {{{x, 176, 216, 44}, "Title screen", MenuAction::Title}};
@@ -361,30 +342,19 @@ struct MenuState {
     void navigate(const std::vector<MenuButton>& buttons, int direction) {
         const auto count = static_cast<int>(buttons.size());
         if (count == 0) return;
-        for (int attempt = 0; attempt < count; ++attempt) {
-            focus = (focus + direction + count) % count;
-            if (buttons[focus].enabled) return;
-        }
+        focus = (focus + direction + count) % count;
     }
 
     bool activate(Campaign& game, const MenuButton& button) {
-        if (!button.enabled) return true;
         switch (button.action) {
-        case MenuAction::Play: game.start(std::min(game.unlocked, 5)); break;
-        case MenuAction::SelectLevel:
-            levelPicker = true;
-            focus = std::min(game.unlocked, 5);
-            return true;
+        case MenuAction::Play: game.start(); break;
         case MenuAction::Exit: return false;
         case MenuAction::Resume: game.paused = false; break;
         case MenuAction::Title:
             game.scene = Scene::Title;
             game.paused = false;
             break;
-        case MenuAction::Back: break;
-        case MenuAction::StartLevel: game.start(button.level); break;
         }
-        levelPicker = false;
         focus = 0;
         return true;
     }
@@ -395,30 +365,23 @@ void drawMenuButtons(SDL_Renderer* renderer, const Campaign& game, const MenuSta
     for (std::size_t i = 0; i < buttons.size(); ++i) {
         const auto& button = buttons[i];
         const auto& rect = button.rect;
-        const bool focused = button.enabled && static_cast<int>(i) == menu.focus;
+        const bool focused = static_cast<int>(i) == menu.focus;
         fill(renderer, rect, focused ? SDL_Color{141, 203, 255, 255} : SDL_Color{60, 85, 118, 255});
         fill(renderer, {rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4},
-             button.enabled ? SDL_Color{24, 48, 79, 255} : SDL_Color{34, 42, 55, 255});
-        const auto labelColor = button.enabled ? SDL_Color{255, 255, 255, 255} : SDL_Color{172, 184, 199, 255};
-        SDL_SetRenderDrawColor(renderer, labelColor.r, labelColor.g, labelColor.b, labelColor.a);
+             {24, 48, 79, 255});
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         SDL_RenderDebugText(renderer, rect.x + (rect.w - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * button.label.size()) / 2,
                             rect.y + (rect.h - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE) / 2, button.label.c_str());
     }
 }
 
-void draw(const Media& media, const Campaign& game, const MenuState& menu, bool touch, const std::string& status) {
+void draw(const Media& media, const Campaign& game, const MenuState& menu, bool touch) {
     auto* renderer = media.renderer;
     SDL_SetRenderDrawColor(renderer, 40, 81, 135, 255);
     SDL_RenderClear(renderer);
-    if (menu.levelPicker || game.scene == Scene::Title) {
+    if (game.scene == Scene::Title) {
         media.backdrop({"sky", 1});
-        if (menu.levelPicker) {
-            fill(renderer, {width / 2.0f - 194, 100, 388, 237}, {12, 20, 40, 238});
-            centered(renderer, 125, "Level select");
-        } else {
-            media.backdrop({"menu", 1}, false);
-            if (!status.empty()) centered(renderer, 330, status);
-        }
+        media.backdrop({"menu", 1}, false);
         drawMenuButtons(renderer, game, menu);
         SDL_RenderPresent(renderer);
         return;
@@ -590,6 +553,7 @@ void updateAudio(Audio& audio, Campaign& game) {
     for (const auto sound : game.sounds) {
         switch (sound) {
         case Sound::Jump: audio.play({"player_sound", game.power == Power::Small ? 2 : 3}); break;
+        case Sound::NewDay: audio.play({"day_change", game.day() == 3 ? 2 : 1}); break;
         case Sound::PowerUp: audio.play({"power_sound", 2}); break;
         case Sound::Fireball: audio.play({"fireball_sound", 1}); break;
         case Sound::FireballHit: audio.play({"dragon_sound", 2}); break;
@@ -642,18 +606,18 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         const auto fireColor = shiftHue(0, 255, 0, 128, -54);
         if (fireColor.r != 255 || fireColor.g >= 110 || fireColor.b != 0 || fireColor.a != 128) return 1;
         if (!media.audio.mixer || media.audio.clips.size() != media.soundCount) return 1;
-        draw(media, game, {}, false, {});
+        draw(media, game, {}, false);
         game.start();
         for (int i = 0; i < 120; ++i) game.tick({});
         if (!game.grounded || game.scene != Scene::Play || game.player.y < -80) return 1;
         const auto x = game.player.x;
         for (int i = 0; i < 8; ++i) game.tick({1, true, false});
         if (game.player.x <= x || game.grounded) return 1;
-        draw(media, game, {}, true, {});
+        draw(media, game, {}, true);
         for (int i = 1; i < 6; ++i) {
             game.start(i);
             for (int j = 0; j < 90; ++j) game.tick({});
-            draw(media, game, {}, false, {});
+            draw(media, game, {}, false);
             updateAudio(media.audio, game);
         }
         // Level 2's surface and upper world use different header selectors.
@@ -674,7 +638,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         if (media.audio.nightMusic.current != Key{"night", 6}) return 1;
         game.worldTime = 320;
         if (game.finalNightSeconds() <= 0) return 1;
-        draw(media, game, {}, true, {});
+        draw(media, game, {}, true);
         Touch touchControls;
         touchControls.points.emplace(1, SDL_FPoint{leftButton.x + 4, leftButton.y + 4});
         touchControls.points.emplace(2, SDL_FPoint{jumpButton.x + 4, jumpButton.y + 4});
@@ -689,24 +653,22 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         if (game.backdropIndex() != 2) return 1;
         game.upper = 0;
         game.dragonPhase = 3;
+        game.power = Power::Full;
         game.dragonHealth = 5;
         game.dragon = {9295, 250};
         for (int tick = 0; tick < 31; ++tick) game.tick({});
         if (game.backdropIndex() != 7 || game.meteors.empty() ||
             game.meteors.front().y >= 170 || game.dragon.y >= 170) return 1;
-        draw(media, game, {}, false, {});
+        draw(media, game, {}, false);
         Campaign menuGame(levels);
         MenuState testMenu;
         const auto titleButtons = testMenu.buttons(menuGame);
-        if (titleButtons.size() != 3 || !testMenu.activate(menuGame, titleButtons[1])) return 1;
-        draw(media, menuGame, testMenu, false, {});
-        auto levelButtons = testMenu.buttons(menuGame);
-        if (!testMenu.levelPicker || levelButtons.size() != 7 ||
-            !levelButtons[0].enabled || levelButtons[1].enabled) return 1;
-        testMenu.navigate(levelButtons, 1);
-        if (testMenu.focus != 6 || !testMenu.activate(menuGame, levelButtons[1]) ||
-            menuGame.scene != Scene::Title) return 1;
-        if (!testMenu.activate(menuGame, levelButtons[0]) || menuGame.scene != Scene::Intro) return 1;
+        menuGame.levelIndex = 5;
+        menuGame.power = Power::Full;
+        menuGame.worldTime = 300;
+        if (titleButtons.size() != 2 || !testMenu.activate(menuGame, titleButtons[0]) ||
+            menuGame.scene != Scene::Intro || menuGame.levelIndex != 0 ||
+            menuGame.power != Power::Small || menuGame.day() != 1 || menuGame.night()) return 1;
         menuGame.paused = true;
         auto pauseButtons = testMenu.buttons(menuGame);
         if (!testMenu.activate(menuGame, pauseButtons[0]) || menuGame.paused) return 1;
@@ -714,17 +676,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         return 0;
     }
 
-    fs::path savePath;
-    if (auto* pref = SDL_GetPrefPath("Benno111", "Dorfplatformer9")) {
-        savePath = fs::path(pref) / "progress.txt";
-        SDL_free(pref);
-        std::ifstream save(savePath);
-        std::string code;
-        if (std::getline(save, code)) game.importSave(code);
-    }
-    auto saved = game.exportSave();
     MenuState menu;
-    std::string status;
     InputSystem pads;
     pads.scanConnected();
     Touch touch;
@@ -764,19 +716,8 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             }
             const auto buttons = menu.buttons(game);
             if (!buttons.empty()) {
-                if (game.scene == Scene::Title && key == SDL_SCANCODE_F5) {
-                    status = SDL_SetClipboardText(game.exportSave().c_str()) ? "Save code copied" : "Clipboard unavailable";
-                } else if (game.scene == Scene::Title && key == SDL_SCANCODE_F9) {
-                    auto* clipboard = SDL_GetClipboardText();
-                    const bool ok = clipboard && game.importSave(clipboard);
-                    SDL_free(clipboard);
-                    status = ok ? "Save imported" : "Invalid save code";
-                    menu.focus = menu.levelPicker && ok ? std::min(game.unlocked, 5) : 0;
-                } else if (cancel || (game.paused && InputSystem::isPauseToggleEvent(event))) {
-                    if (menu.levelPicker) {
-                        menu.levelPicker = false;
-                        menu.focus = 0;
-                    } else if (game.paused) {
+                if (cancel || (game.paused && InputSystem::isPauseToggleEvent(event))) {
+                    if (game.paused) {
                         game.paused = false;
                         menu.focus = 0;
                     }
@@ -786,7 +727,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
                     const auto hit = std::find_if(buttons.begin(), buttons.end(), [&](const MenuButton& button) {
                         return SDL_PointInRectFloat(&pointer, &button.rect);
                     });
-                    if (hit != buttons.end() && hit->enabled) {
+                    if (hit != buttons.end()) {
                         running = menu.activate(game, *hit);
                         touch.points.clear();
                     }
@@ -819,17 +760,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             if (before == Scene::Ending && game.scene == Scene::Title) menu.focus = 0;
         }
         updateAudio(media.audio, game);
-        const auto code = game.exportSave();
-        if (code != saved && !savePath.empty()) {
-            const auto temporary = savePath.string() + ".tmp";
-            std::ofstream file(temporary);
-            file << code << '\n';
-            file.close();
-            std::error_code error;
-            if (file) fs::rename(temporary, savePath, error);
-            if (file && !error) saved = code;
-        }
-        draw(media, game, menu, touch.visible, status);
+        draw(media, game, menu, touch.visible);
         const auto spent = SDL_GetTicksNS() - frameStart;
         if (spent < renderFrameBudget) SDL_DelayNS(renderFrameBudget - spent);
     }
