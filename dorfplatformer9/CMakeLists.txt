@@ -31,11 +31,18 @@ if(DORF_FETCH_SDL)
   FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.0 GIT_SHALLOW TRUE)
   FetchContent_Declare(SDL3_image GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git GIT_TAG release-3.4.0 GIT_SHALLOW TRUE)
   FetchContent_Declare(SDL3_mixer GIT_REPOSITORY https://github.com/libsdl-org/SDL_mixer.git GIT_TAG release-3.2.0 GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(SDL3 SDL3_image SDL3_mixer)
+  set(SDLTTF_VENDORED ON CACHE BOOL "")
+  set(SDLTTF_HARFBUZZ OFF CACHE BOOL "")
+  set(SDLTTF_PLUTOSVG OFF CACHE BOOL "")
+  set(SDLTTF_INSTALL OFF CACHE BOOL "")
+  FetchContent_Declare(SDL3_ttf GIT_REPOSITORY https://github.com/libsdl-org/SDL_ttf.git
+    GIT_TAG release-3.2.2 GIT_SHALLOW TRUE GIT_SUBMODULES external/freetype)
+  FetchContent_MakeAvailable(SDL3 SDL3_image SDL3_mixer SDL3_ttf)
 else()
   find_package(SDL3 3.4 CONFIG REQUIRED)
   find_package(SDL3_image CONFIG REQUIRED)
   find_package(SDL3_mixer 3.2 CONFIG REQUIRED)
+  find_package(SDL3_ttf 3.2 CONFIG REQUIRED)
 endif()
 
 set(DORF_SAMPLES "${CMAKE_CURRENT_SOURCE_DIR}/../samples" CACHE PATH "Path to the campaign reference samples")
@@ -51,7 +58,9 @@ if(NOT ANDROID)
   file(GLOB DORF_HUD_MEDIA CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/art/hud/*.svg")
   set(dorf_importer "${CMAKE_CURRENT_SOURCE_DIR}/tools/import_reference.py")
   set(dorf_inputs "${dorf_importer}" "${DORF_SAMPLES}/source/project.json"
-      "${DORF_SAMPLES}/documentation/port_reference/levels.json" ${DORF_REFERENCE_MEDIA} ${DORF_HUD_MEDIA})
+      "${DORF_SAMPLES}/documentation/port_reference/levels.json" ${DORF_REFERENCE_MEDIA} ${DORF_HUD_MEDIA}
+      "${CMAKE_CURRENT_SOURCE_DIR}/art/ui/Main.ttf" "${CMAKE_CURRENT_SOURCE_DIR}/art/ui/OFL.txt"
+      "${CMAKE_CURRENT_SOURCE_DIR}/art/ui/FREETYPE-LICENSE.txt")
   if(APPLE)
     # Xcode needs each bundle resource at generation time so it can copy
     # resources before code signing and track them on subsequent builds.
@@ -97,7 +106,7 @@ endif()
 target_compile_features(dorfplatformer9 PRIVATE cxx_std_17)
 target_compile_definitions(dorfplatformer9 PRIVATE DORF_VERSION="${PROJECT_VERSION}")
 target_include_directories(dorfplatformer9 PRIVATE third_party)
-target_link_libraries(dorfplatformer9 PRIVATE SDL3::SDL3 SDL3_image::SDL3_image SDL3_mixer::SDL3_mixer)
+target_link_libraries(dorfplatformer9 PRIVATE SDL3::SDL3 SDL3_image::SDL3_image SDL3_mixer::SDL3_mixer SDL3_ttf::SDL3_ttf)
 
 if(NOT ANDROID)
   if(APPLE)

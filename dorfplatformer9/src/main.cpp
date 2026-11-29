@@ -6,6 +6,7 @@
 #include <SDL3/SDL_main.h>
 #include <SDL3_image/SDL_image.h>
 #include <SDL3_mixer/SDL_mixer.h>
+#include <SDL3_ttf/SDL_ttf.h>
 
 #include <cmath>
 #include <iostream>
@@ -256,15 +257,78 @@ struct PauseBlur {
     }
 };
 
+struct MenuArt {
+    static constexpr float rasterScale = 2;
+    fs::path fontPath;
+    mutable std::map<int, Owned<TTF_Font, TTF_CloseFont>> fonts;
+    mutable std::map<std::pair<int, std::string>, Owned<SDL_Texture, SDL_DestroyTexture>> labels;
+    Owned<SDL_Texture, SDL_DestroyTexture> button{nullptr, SDL_DestroyTexture};
+
+    explicit MenuArt(SDL_Renderer* renderer) {
+        constexpr int side = 16;
+        constexpr float radius = 6;
+        Owned<SDL_Surface, SDL_DestroySurface> surface(
+            SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+        if (!surface) throw std::runtime_error(SDL_GetError());
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const float dx = std::max(0.0f, std::abs(x + 0.5f - side / 2.0f) - (side / 2.0f - radius));
+                const float dy = std::max(0.0f, std::abs(y + 0.5f - side / 2.0f) - (side / 2.0f - radius));
+                const auto alpha = static_cast<Uint8>(255 * std::clamp(radius + 0.5f - std::hypot(dx, dy), 0.0f, 1.0f));
+                SDL_WriteSurfacePixel(surface.get(), x, y, 255, 255, 255, alpha);
+            }
+        }
+        button.reset(SDL_CreateTextureFromSurface(renderer, surface.get()));
+        if (!button) throw std::runtime_error(SDL_GetError());
+        SDL_SetTextureScaleMode(button.get(), SDL_SCALEMODE_LINEAR);
+    }
+
+    void label(SDL_Renderer* renderer, float x, float y, int size, const std::string& value,
+               SDL_Color color = {255, 255, 255, 255}) const {
+        if (fontPath.empty()) {
+            SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
+            SDL_RenderDebugText(renderer, x - value.size() * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE / 2.0f,
+                                y - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE / 2.0f, value.c_str());
+            return;
+        }
+        const auto key = std::make_pair(size, value);
+        auto rendered = labels.find(key);
+        if (rendered == labels.end()) {
+            auto font = fonts.find(size);
+            if (font == fonts.end()) {
+                Owned<TTF_Font, TTF_CloseFont> face(
+                    TTF_OpenFont(fontPath.string().c_str(), size * rasterScale), TTF_CloseFont);
+                if (!face) throw std::runtime_error("Could not load menu font: " + std::string(SDL_GetError()));
+                font = fonts.emplace(size, std::move(face)).first;
+            }
+            Owned<SDL_Surface, SDL_DestroySurface> surface(
+                TTF_RenderText_Blended(font->second.get(), value.c_str(), value.size(), {255, 255, 255, 255}),
+                SDL_DestroySurface);
+            if (!surface) throw std::runtime_error(SDL_GetError());
+            Owned<SDL_Texture, SDL_DestroyTexture> texture(
+                SDL_CreateTextureFromSurface(renderer, surface.get()), SDL_DestroyTexture);
+            if (!texture) throw std::runtime_error(SDL_GetError());
+            SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_LINEAR);
+            rendered = labels.emplace(key, std::move(texture)).first;
+        }
+        auto* texture = rendered->second.get();
+        const float w = texture->w / rasterScale, h = texture->h / rasterScale;
+        const SDL_FRect rect{x - w / 2, y - h / 2, w, h};
+        SDL_SetTextureColorMod(texture, color.r, color.g, color.b);
+        SDL_RenderTexture(renderer, texture, nullptr, &rect);
+    }
+};
+
 struct Media {
     SDL_Renderer* renderer;
     PauseBlur pauseBlur;
+    MenuArt menuArt;
     std::map<Key, Image> images;
     mutable std::set<Key> missingImages;
     Audio audio;
     std::size_t soundCount = 0;
 
-    Media(SDL_Renderer* renderer, bool nativeScene) : renderer(renderer), pauseBlur(renderer, nativeScene) {}
+    Media(SDL_Renderer* renderer, bool nativeScene) : renderer(renderer), pauseBlur(renderer, nativeScene), menuArt(renderer) {}
 
     void load(const fs::path& root, Campaign& game, bool verifyUiPixels) {
         auto file = openGameData(root / "media.txt");
@@ -278,6 +342,11 @@ struct Media {
             }
             const auto fullPath = (root / path).string();
             const Key key{group, index};
+            if (kind == "font") {
+                menuArt.fontPath = fullPath;
+                continue;
+            }
+            if (kind == "license") continue;
             if (kind == "sound") {
                 if (audio.mixer) {
                     auto* clip = MIX_LoadAudio(audio.mixer.get(), fullPath.c_str(), true);
@@ -398,20 +467,6 @@ void fill(SDL_Renderer* renderer, SDL_FRect box, SDL_Color color) {
     SDL_RenderFillRect(renderer, &box);
 }
 
-void text(SDL_Renderer* renderer, float x, float y, const std::string& value) {
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    SDL_RenderDebugText(renderer, x, y, value.c_str());
-}
-
-void centered(SDL_Renderer* renderer, float y, const std::string& value, float scale = 1) {
-    const float x = (width - value.size() * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * scale) / 2.0f;
-    float scaleX = 1, scaleY = 1;
-    SDL_GetRenderScale(renderer, &scaleX, &scaleY);
-    if (scale != 1) SDL_SetRenderScale(renderer, scaleX * scale, scaleY * scale);
-    text(renderer, x / scale, y / scale, value);
-    if (scale != 1) SDL_SetRenderScale(renderer, scaleX, scaleY);
-}
-
 constexpr SDL_FRect leftButton{14, 262, 84, 84};
 constexpr SDL_FRect rightButton{110, 262, 84, 84};
 constexpr SDL_FRect jumpButton{width - 98, 262, 84, 84};
@@ -522,19 +577,19 @@ struct MenuState {
     }
 };
 
-void drawMenuButtons(SDL_Renderer* renderer, const Campaign& game, const MenuState& menu) {
+void drawMenuButtons(const Media& media, const Campaign& game, const MenuState& menu) {
+    auto* renderer = media.renderer;
     const auto buttons = menu.buttons(game);
     for (std::size_t i = 0; i < buttons.size(); ++i) {
         const auto& button = buttons[i];
         const auto& rect = button.rect;
         const bool focused = static_cast<int>(i) == menu.focus;
-        fill(renderer, rect, focused ? SDL_Color{141, 203, 255, 255} : SDL_Color{60, 85, 118, 255});
-        const SDL_Color surface = button.action == MenuAction::Play ?
-            SDL_Color{19, 83, 101, 255} : SDL_Color{24, 48, 79, 255};
-        fill(renderer, {rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4}, surface);
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-        SDL_RenderDebugText(renderer, rect.x + (rect.w - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * button.label.size()) / 2,
-                            rect.y + (rect.h - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE) / 2, button.label.c_str());
+        const SDL_Color face = focused ? SDL_Color{154, 238, 214, 255} : SDL_Color{31, 36, 58, 255};
+        const SDL_Color ink = focused ? SDL_Color{21, 39, 45, 255} : SDL_Color{255, 255, 255, 255};
+        auto* texture = media.menuArt.button.get();
+        SDL_SetTextureColorMod(texture, face.r, face.g, face.b);
+        SDL_RenderTexture9Grid(renderer, texture, nullptr, 7, 7, 7, 7, 1, &rect);
+        media.menuArt.label(renderer, rect.x + rect.w / 2, rect.y + rect.h / 2, 20, button.label, ink);
     }
 }
 
@@ -556,13 +611,13 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         fill(renderer, {0, 0, width, height}, {18, 15, 31, 255});
         media.backdrop({"menu", 1}, false);
         fill(renderer, {80, 0, 480, 117}, {18, 15, 31, 181});
-        const float titleY = 38 + layout.hudY;
-        centered(renderer, titleY, "Dorfplatformer 9", 3);
-        centered(renderer, titleY + 34, "Native Edition", 1.5f);
+        const float titleY = 51 + layout.hudY;
+        media.menuArt.label(renderer, width / 2.0f, titleY, 40, "Dorfplatformer 9");
+        media.menuArt.label(renderer, width / 2.0f, titleY + 34, 20, "Native Edition");
         fill(renderer, {80, 248, 480, 112}, {18, 15, 31, 213});
-        drawMenuButtons(renderer, game, menu);
-        centered(renderer, std::min(332.0f, layout.jump.y + layout.jump.h + 2),
-                 std::string("Version ") + gameVersion);
+        drawMenuButtons(media, game, menu);
+        media.menuArt.label(renderer, width / 2.0f, std::min(332.0f, layout.jump.y + layout.jump.h + 2),
+                            14, std::string("Version ") + gameVersion);
         SDL_RenderPresent(renderer);
         return;
     }
@@ -572,16 +627,15 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         const float progress = static_cast<float>(std::clamp(game.elapsed / Campaign::endingFadeSeconds, 0.0, 1.0));
         media.sprite({"ending", 2}, width / 2.0f, height / 2.0f, 0.5f - 0.35f * progress,
                      false, 0, static_cast<Uint8>(255 * (1 - progress)));
-        if (game.paused) drawMenuButtons(renderer, game, menu);
+        if (game.paused) drawMenuButtons(media, game, menu);
         SDL_RenderPresent(renderer);
         return;
     }
     if (game.scene == Scene::Expired && game.elapsed >= Campaign::worldEchoSeconds) {
         fill(renderer, {0, 0, width, height}, {0, 0, 0, 255});
         media.backdrop({"game_over", 2}, false);
-        SDL_SetRenderDrawColor(renderer, 225, 40, 40, 255);
-        SDL_RenderDebugText(renderer, width / 2.0f - 36, 157, "Game Over");
-        drawMenuButtons(renderer, game, menu);
+        media.menuArt.label(renderer, width / 2.0f, 150, 26, "Game Over", {255, 112, 112, 255});
+        drawMenuButtons(media, game, menu);
         SDL_RenderPresent(renderer);
         return;
     }
@@ -717,8 +771,8 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
     if (game.paused || game.scene == Scene::Intro) {
         fill(renderer, {0, 0, width, height}, {10, 15, 31, static_cast<Uint8>(game.paused ? 108 : 205)});
         if (game.paused) {
-            centered(renderer, 105, "Paused");
-            drawMenuButtons(renderer, game, menu);
+            media.menuArt.label(renderer, width / 2.0f, 105, 30, "Paused");
+            drawMenuButtons(media, game, menu);
         } else if (game.scene == Scene::Intro) {
             media.backdrop({"ending", 1}, false);
         }
@@ -825,6 +879,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     if (!created || !SDL_SetRenderLogicalPresentation(renderer, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
         throw std::runtime_error(SDL_GetError());
     }
+    if (!TTF_Init()) throw std::runtime_error(SDL_GetError());
     SDL_SetRenderVSync(renderer, SDL_RENDERER_VSYNC_DISABLED);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     Media media(renderer, ios || smoke);
@@ -856,8 +911,10 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             !SDL_ReadSurfacePixel(blurPixels.get(), edge, middle, &inside, nullptr, nullptr, nullptr) ||
             outside != 255 || inside == 0 || inside == 255) return 1;
         const auto& titleArt = media.images.at({"menu", 1});
-        if (titleArt.w != 480 || titleArt.h != 360) return 1;
+        if (titleArt.w != 480 || titleArt.h != 360 || media.menuArt.fontPath.empty()) return 1;
         draw(media, game, {}, false);
+        if (media.menuArt.labels.count({40, "Dorfplatformer 9"}) != 1 ||
+            media.menuArt.labels.count({20, "Play"}) != 1) return 1;
         game.start();
         for (int i = 0; i < 120; ++i) game.tick({});
         if (!game.grounded || game.scene != Scene::Play || game.player.y < -80) return 1;
@@ -1145,10 +1202,12 @@ int main(int argc, char** argv) {
         const auto levels = loadLevels(root / "levels.txt");
         if (check) return checkCampaign(levels) ? 0 : 1;
         const auto result = run(levels, root, smoke);
+        TTF_Quit();
         SDL_Quit();
         return result;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
+        TTF_Quit();
         SDL_Quit();
         return 1;
     }

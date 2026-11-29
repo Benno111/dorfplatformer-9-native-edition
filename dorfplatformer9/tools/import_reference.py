@@ -172,6 +172,14 @@ def import_reference(samples, output):
                         fields.extend((pivot_x, pivot_y, resolution, orientation ^ canonical_orientation))
                     print(*fields, file=media)
 
+        ui_art = Path(__file__).resolve().parents[1] / "art" / "ui"
+        shutil.copyfile(ui_art / "Main.ttf", output / "main.ttf")
+        shutil.copyfile(ui_art / "OFL.txt", output / "main-ofl.txt")
+        print("font ui 1 main.ttf", file=media)
+        print("license ui 1 main-ofl.txt", file=media)
+        shutil.copyfile(ui_art / "FREETYPE-LICENSE.txt", output / "freetype-license.txt")
+        print("license ui 2 freetype-license.txt", file=media)
+
     pending_manifest.replace(manifest)
     for filename in old_files - new_files:
         (output / filename).unlink(missing_ok=True)
