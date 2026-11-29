@@ -543,8 +543,10 @@ void updateAudio(Audio& audio, Campaign& game) {
                 const int headerTrack = game.theme();
                 dayTrack = {"day", headerTrack};
                 nightTrack = {"night", headerTrack};
-                dayGain = game.night() ? 0 : musicVolume;
-                nightGain = game.night() ? musicVolume : 0;
+                const float darkness = game.darkness();
+                const float nightMix = darkness * darkness * (3 - 2 * darkness);
+                dayGain = musicVolume * (1 - nightMix);
+                nightGain = musicVolume * nightMix;
             }
         }
     }
@@ -628,11 +630,23 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             media.audio.nightMusic.current != Key{"night", 1} ||
             media.audio.dayMusic.gain <= 0 || media.audio.nightMusic.gain != 0) return 1;
         game.upper = 1100;
-        game.worldTime = 68;
+        game.worldTime = 70;
+        updateAudio(media.audio, game);
+        const auto duskDayGain = media.audio.dayMusic.gain;
+        const auto duskNightGain = media.audio.nightMusic.gain;
+        if (duskDayGain <= 0 || duskNightGain <= 0 ||
+            std::abs(duskDayGain + duskNightGain - 0.25f) > 0.001f) return 1;
+        game.worldTime = 80;
         updateAudio(media.audio, game);
         if (media.audio.dayMusic.current != Key{"day", 2} ||
             media.audio.nightMusic.current != Key{"night", 2} ||
             media.audio.dayMusic.gain != 0 || media.audio.nightMusic.gain <= 0) return 1;
+        game.worldTime = 118;
+        updateAudio(media.audio, game);
+        if (media.audio.dayMusic.gain <= 0 || media.audio.nightMusic.gain <= 0) return 1;
+        game.worldTime = 122;
+        updateAudio(media.audio, game);
+        if (media.audio.dayMusic.gain != 0.25f || media.audio.nightMusic.gain != 0) return 1;
         game.dragonPhase = 1;
         updateAudio(media.audio, game);
         if (media.audio.nightMusic.current != Key{"night", 6}) return 1;
