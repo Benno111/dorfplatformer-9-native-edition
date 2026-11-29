@@ -170,13 +170,57 @@ void importMask(SDL_Surface* source, const Image& image, int type, Campaign& gam
     }
 }
 
+struct PauseBlur {
+    using Texture = Owned<SDL_Texture, SDL_DestroyTexture>;
+    std::array<Texture, 4> layers{{
+        {nullptr, SDL_DestroyTexture}, {nullptr, SDL_DestroyTexture},
+        {nullptr, SDL_DestroyTexture}, {nullptr, SDL_DestroyTexture},
+    }};
+
+    explicit PauseBlur(SDL_Renderer* renderer) {
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            auto& layer = layers[i];
+            layer.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET,
+                                          width >> i, height >> i));
+            if (!layer) break;
+            SDL_SetTextureBlendMode(layer.get(), SDL_BLENDMODE_NONE);
+            SDL_SetTextureScaleMode(layer.get(), SDL_SCALEMODE_LINEAR);
+        }
+    }
+
+    bool begin(SDL_Renderer* renderer) const {
+        return layers.back() && SDL_SetRenderTarget(renderer, layers.front().get());
+    }
+
+    void composite(SDL_Renderer* renderer, const SDL_FRect* button) const {
+        // Repeated 2:1 linear filtering softens the scene before upscaling it.
+        bool blurred = true;
+        for (std::size_t i = 1; i < layers.size(); ++i) {
+            if (!SDL_SetRenderTarget(renderer, layers[i].get()) ||
+                !SDL_RenderTexture(renderer, layers[i - 1].get(), nullptr, nullptr)) {
+                blurred = false;
+                break;
+            }
+        }
+        SDL_SetRenderTarget(renderer, nullptr);
+        SDL_RenderTexture(renderer, blurred && !button ? layers.back().get() : layers.front().get(),
+                          nullptr, nullptr);
+        if (blurred && button) {
+            const float scale = 1.0f / (1 << (layers.size() - 1));
+            const SDL_FRect source{button->x * scale, button->y * scale, button->w * scale, button->h * scale};
+            SDL_RenderTexture(renderer, layers.back().get(), &source, button);
+        }
+    }
+};
+
 struct Media {
     SDL_Renderer* renderer;
+    PauseBlur pauseBlur;
     std::map<Key, Image> images;
     Audio audio;
     std::size_t soundCount = 0;
 
-    explicit Media(SDL_Renderer* renderer) : renderer(renderer) {}
+    explicit Media(SDL_Renderer* renderer) : renderer(renderer), pauseBlur(renderer) {}
 
     void load(const fs::path& root, Campaign& game, bool verifyUiPixels) {
         auto file = openGameData(root / "media.txt");
@@ -426,6 +470,9 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         return;
     }
 
+    const bool drawingToBlur = (game.paused || game.scene == Scene::Play) && media.pauseBlur.begin(renderer);
+    if (drawingToBlur) SDL_RenderClear(renderer);
+
     const float xMid = width / 2.0f - static_cast<float>(game.camera);
     const float yMid = height / 2.0f + game.upper;
     const int sky = game.backdropIndex();
@@ -546,8 +593,9 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         fill(renderer, {width / 2.0f - 88, 31, static_cast<float>(176 * std::clamp(game.dragonHealth / limit, 0.0, 1.0)), 6},
              {215, 61, 70, 255});
     }
+    if (drawingToBlur) media.pauseBlur.composite(renderer, game.paused ? nullptr : &pauseButton);
     if (game.paused || game.scene == Scene::Intro) {
-        fill(renderer, {0, 0, width, height}, {10, 15, 31, 205});
+        fill(renderer, {0, 0, width, height}, {10, 15, 31, static_cast<Uint8>(game.paused ? 108 : 205)});
         if (game.paused) {
             centered(renderer, 105, "Paused");
             drawMenuButtons(renderer, game, menu);
@@ -558,7 +606,7 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         drawTouchControls(media, game.power);
     }
     if (game.scene == Scene::Play && !game.paused) {
-        fill(renderer, pauseButton, {10, 15, 31, 160});
+        fill(renderer, pauseButton, {10, 15, 31, 120});
         fill(renderer, {pauseButton.x + 15, pauseButton.y + 12, 5, 20}, {255, 255, 255, 255});
         fill(renderer, {pauseButton.x + 24, pauseButton.y + 12, 5, 20}, {255, 255, 255, 255});
     }
@@ -743,6 +791,11 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         auto pauseButtons = testMenu.buttons(menuGame);
         if (!testMenu.activate(menuGame, pauseButtons[0]) || menuGame.paused) return 1;
         if (testMenu.activate(menuGame, titleButtons.back())) return 1;
+        game.paused = true;
+        game.scene = Scene::Play;
+        draw(media, game, {}, false);
+        if (!media.pauseBlur.layers.back() || SDL_GetRenderTarget(renderer) != nullptr) return 1;
+        game.paused = false;
         game.scene = Scene::Death;
         draw(media, game, {}, false);
         game.scene = Scene::WorldEnding;
