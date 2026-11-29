@@ -13,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <set>
+#include <sstream>
 
 namespace {
 namespace fs = std::filesystem;
@@ -266,9 +267,14 @@ struct Media {
 
     void load(const fs::path& root, Campaign& game, bool verifyUiPixels) {
         auto file = openGameData(root / "media.txt");
-        std::string kind, group, path;
-        int index;
-        while (file >> kind >> group >> index >> path) {
+        std::string line;
+        while (std::getline(file, line)) {
+            std::istringstream entry(line);
+            std::string kind, group, path;
+            int index;
+            if (!(entry >> kind >> group >> index >> path)) {
+                throw std::runtime_error("Invalid asset manifest entry: " + line);
+            }
             const auto fullPath = (root / path).string();
             const Key key{group, index};
             if (kind == "sound") {
@@ -282,11 +288,20 @@ struct Media {
             }
             Image image;
             float resolution;
-            if (kind != "image" || !(file >> image.x >> image.y >> resolution) || resolution <= 0) {
+            if (kind != "image" || !(entry >> image.x >> image.y >> resolution) || resolution <= 0) {
                 throw std::runtime_error("Invalid media entry for " + path);
+            }
+            int flip = SDL_FLIP_NONE;
+            if (entry >> std::ws; !entry.eof()) {
+                if (!(entry >> flip) || flip < SDL_FLIP_NONE || flip > SDL_FLIP_HORIZONTAL_AND_VERTICAL) {
+                    throw std::runtime_error("Invalid asset orientation for " + path);
+                }
             }
             Owned<SDL_Surface, SDL_DestroySurface> surface(IMG_Load(fullPath.c_str()), SDL_DestroySurface);
             if (!surface) throw std::runtime_error("Could not load " + fullPath + " (" + SDL_GetError() + ")");
+            if (flip != SDL_FLIP_NONE && !SDL_FlipSurface(surface.get(), static_cast<SDL_FlipMode>(flip))) {
+                throw std::runtime_error("Could not mirror " + fullPath + " (" + SDL_GetError() + ")");
+            }
             if (verifyUiPixels && (group == "player" || group == "player_face" ||
                                    group == "hud_day" || group == "hud_digit" || group == "touch_button" ||
                                    group == "sky" || group == "boss_sky")) {
@@ -931,7 +946,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             return object.type == 16 && object.position.y < 400;
         });
         if (entrance == map.end() || game.collision[16].empty() || game.collision[18].empty() ||
-            game.collision[6].empty() || game.collision[7].empty()) return 1;
+            game.collision[6].empty()) return 1;
         double pipeLip = 0;
         for (const auto& box : game.collision[16]) {
             if (box.left <= 0 && box.right >= 0) pipeLip = std::max(pipeLip, box.top);
@@ -954,17 +969,16 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             game.pipeSpriteY() >= game.player.y) return 1;
         draw(media, game, {}, false);
         Levels damageLevels = levels;
-        damageLevels[0].objects = {{{0, 0}, 7}};
+        damageLevels[0].objects = {{{0, 0}, 15}, {{0, 0}, 29}};
         Campaign wounded(damageLevels);
         wounded.collision = game.collision;
+        wounded.collision[29] = {{-36, 36, -18, 0}};
         wounded.start();
         wounded.scene = Scene::Play;
         wounded.power = Power::Full;
         const auto hit = [&]() {
             wounded.invincible = 0;
-            wounded.player = {120, 0};
-            wounded.tick({});
-            wounded.player = {0, 0};
+            wounded.player = wounded.actors.front().position;
             wounded.velocity = {};
             wounded.tick({});
         };

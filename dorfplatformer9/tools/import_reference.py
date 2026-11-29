@@ -1,12 +1,27 @@
 """Import runtime data from the supplied Dorfplatformer9 reference bundle."""
 import argparse
 import base64
+import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import unicodedata
 import xml.etree.ElementTree as ET
+
+
+# These SVGs produce identical SDL_image pixels after the indicated flip.
+# Bind matches to the verified file content so edited artwork is imported independently.
+SVG_EQUIVALENTS = {
+    "451589123a4ca655d18ea6be9ac727aa75860b6d39acddf6b29e62c44f4324ee": ("tile-13", 0),
+    "797391cf5cfa40625ee5797b34946738816cf399da2c573fd1b19428aee98b68": ("tile-13", 1),
+    "813f3f504d10aa6bd440560866214d391b71ac83942dcc839af4354b189acdb1": ("tile-10", 0),
+    "ef5038ff1a0bfc7f44f4bffdbfdef5e99dc567d05c59890b04d5a370beb0d40d": ("tile-10", 0),
+    "eb492dc237b7cf17acd5f69562e3c05bf9f2839740d12c3820d6cfbf60c34a07": ("tile-10", 0),
+    "584c8c694c1a303042fa78b0b80111dd4f08c0ab6e6a37a7f6ba263696920d43": ("tile-20", 0),
+    "f73ff680c1ddc9dd8a71a326e5bff55d3470055ea783cae408fc73a539247261": ("tile-20", 1),
+    "57060251bd2730d4210896bd64acd095cce362eb29d7019b7fdbcdfea5841f98": ("tile-22", 0),
+    "c714ced23fdc81218eed8b4ccd937d1ccff2321cbc9032921584bc700599d179": ("tile-22", 1),
+}
 
 
 def filename_part(name):
@@ -22,9 +37,13 @@ def import_reference(samples, output):
         raise ValueError("Expected the six Dorfplatformer9 campaign levels")
     targets = {target["name"]: (index, target)
                for index, target in enumerate(project["targets"], 1)}
+    # Object markers and actors are drawn by their own runtime groups.
+    object_markers = {1, 15, 17, 19, 24, 25}
+    tiles = sorted({int(item["type"]) for level in levels for item in level["objects"]} - object_markers)
+    themes = {int(theme) for level in levels for theme in level["metadata"][:2]}
     costumes = {
-        "tile": ("Levels", range(2, 31)),
-        "sky": ("Stage", range(1, 8)),
+        "tile": ("Levels", tiles),
+        "sky": ("Stage", sorted(themes | {1, 7})),
         "boss_sky": ("Stage", (7,)),
         "player": ("Player body", (1, 2, 3, 4, 5, 7, 8, 9, 10)),
         "player_face": ("Player out", range(2, 12)),
@@ -45,10 +64,10 @@ def import_reference(samples, output):
         "transition": ("Died/Pipie", range(1, 7)),
     }
     sounds = {
-        "day": ("Teme Day", range(1, 8)),
+        "day": ("Teme Day", sorted(themes | {4, 7})),
         "day_change": ("Figur8", (1, 2)),
         "power_sound": ("Power up", (1, 2)),
-        "night": ("Teme N", range(1, 7)),
+        "night": ("Teme N", sorted(themes | {6})),
         "player_sound": ("Player", range(1, 5)),
         "pipe_sound": ("Died/Pipie", (2,)),
         "goal_sound": ("Fane+", (4,)),
@@ -70,6 +89,7 @@ def import_reference(samples, output):
                     old_files.add(filename)
 
     new_files = set()
+    canonical_files = {}
     pending_manifest = output / "media.txt.tmp"
     with pending_manifest.open("w", encoding="utf-8") as media:
         for kind, collection, source_folder, groups in (
@@ -120,14 +140,18 @@ def import_reference(samples, output):
                         suffix = ".png"
                     filename = (f"{target_index:02}-{filename_part(target_name)}-"
                                 f"{kind}-{index:03}-{filename_part(asset['name'])}{suffix}")
-                    if embedded_png is None:
-                        shutil.copyfile(source, output / filename)
-                    else:
-                        (output / filename).write_bytes(embedded_png)
-                    new_files.add(filename)
-                    fields = [kind, group, index, filename]
+                    content = source.read_bytes() if embedded_png is None else embedded_png
+                    digest = hashlib.sha256(content).hexdigest()
+                    identity, orientation = SVG_EQUIVALENTS.get(digest, (digest, 0))
+                    canonical, canonical_orientation = canonical_files.setdefault(
+                        (kind, identity), (filename, orientation)
+                    )
+                    if canonical == filename and filename not in new_files:
+                        (output / filename).write_bytes(content)
+                        new_files.add(filename)
+                    fields = [kind, group, index, canonical]
                     if kind == "image":
-                        fields.extend((pivot_x, pivot_y, resolution))
+                        fields.extend((pivot_x, pivot_y, resolution, orientation ^ canonical_orientation))
                     print(*fields, file=media)
 
     pending_manifest.replace(manifest)
