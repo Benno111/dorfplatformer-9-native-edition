@@ -117,7 +117,7 @@ def import_reference(samples, output):
                                                        ("rotationCenterX", "rotationCenterY",
                                                         "bitmapResolution"))
                     embedded_png = None
-                    if group in {"flag_icon", "sky"} or (group, index) in {("player", 7), ("player_face", 9)}:
+                    if group in {"flag_icon", "sky", "menu"} or (group, index) in {("player", 7), ("player_face", 9)}:
                         # SDL_image's SVG decoder cannot draw embedded raster images.
                         svg = ET.parse(source).getroot()
                         image = svg.find(".//{http://www.w3.org/2000/svg}image")
@@ -136,7 +136,7 @@ def import_reference(samples, output):
                             pivot_x -= offset_x + float(image.attrib["x"]) * scale_x
                             pivot_y -= offset_y + float(image.attrib["y"]) * scale_y
                             resolution = 1 / scale_x
-                        elif group == "sky":
+                        elif group in {"sky", "menu"}:
                             resolution = 2
                         else:
                             resolution = float(image.attrib["width"]) / float(svg.attrib["width"])

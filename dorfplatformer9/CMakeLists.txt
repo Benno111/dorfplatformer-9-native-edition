@@ -95,6 +95,7 @@ else()
 endif()
 
 target_compile_features(dorfplatformer9 PRIVATE cxx_std_17)
+target_compile_definitions(dorfplatformer9 PRIVATE DORF_VERSION="${PROJECT_VERSION}")
 target_include_directories(dorfplatformer9 PRIVATE third_party)
 target_link_libraries(dorfplatformer9 PRIVATE SDL3::SDL3 SDL3_image::SDL3_image SDL3_mixer::SDL3_mixer)
 

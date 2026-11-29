@@ -19,6 +19,7 @@ namespace {
 namespace fs = std::filesystem;
 constexpr int width = 640;
 constexpr int height = 360;
+constexpr char gameVersion[] = DORF_VERSION;
 #if defined(SDL_PLATFORM_IOS)
 constexpr bool ios = true;
 #else
@@ -304,7 +305,7 @@ struct Media {
             }
             if (verifyUiPixels && (group == "player" || group == "player_face" ||
                                    group == "hud_day" || group == "hud_digit" || group == "touch_button" ||
-                                   group == "sky" || group == "boss_sky")) {
+                                   group == "sky" || group == "boss_sky" || group == "menu")) {
                 Uint8 alpha = 0;
                 for (int y = 0; y < surface->h && alpha == 0; ++y) {
                     for (int x = 0; x < surface->w && alpha == 0; ++x) {
@@ -402,8 +403,13 @@ void text(SDL_Renderer* renderer, float x, float y, const std::string& value) {
     SDL_RenderDebugText(renderer, x, y, value.c_str());
 }
 
-void centered(SDL_Renderer* renderer, float y, const std::string& value) {
-    text(renderer, (width - value.size() * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE) / 2.0f, y, value);
+void centered(SDL_Renderer* renderer, float y, const std::string& value, float scale = 1) {
+    const float x = (width - value.size() * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * scale) / 2.0f;
+    float scaleX = 1, scaleY = 1;
+    SDL_GetRenderScale(renderer, &scaleX, &scaleY);
+    if (scale != 1) SDL_SetRenderScale(renderer, scaleX * scale, scaleY * scale);
+    text(renderer, x / scale, y / scale, value);
+    if (scale != 1) SDL_SetRenderScale(renderer, scaleX, scaleY);
 }
 
 constexpr SDL_FRect leftButton{14, 262, 84, 84};
@@ -481,8 +487,8 @@ struct MenuState {
     std::vector<MenuButton> buttons(const Campaign& game) const {
         constexpr float x = width / 2.0f - 108;
         if (game.scene == Scene::Title) {
-            return {{{width / 2.0f - 131, 270, 126, 48}, "Play", MenuAction::Play},
-                    {{width / 2.0f + 5, 270, 126, 48}, "Exit", MenuAction::Exit}};
+            return {{{width / 2.0f - 146, 267, 176, 44}, "Play", MenuAction::Play},
+                    {{width / 2.0f + 42, 267, 104, 44}, "Exit", MenuAction::Exit}};
         }
         if (game.paused) {
             return {{{x, 133, 216, 38}, "Resume", MenuAction::Resume},
@@ -523,8 +529,9 @@ void drawMenuButtons(SDL_Renderer* renderer, const Campaign& game, const MenuSta
         const auto& rect = button.rect;
         const bool focused = static_cast<int>(i) == menu.focus;
         fill(renderer, rect, focused ? SDL_Color{141, 203, 255, 255} : SDL_Color{60, 85, 118, 255});
-        fill(renderer, {rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4},
-             {24, 48, 79, 255});
+        const SDL_Color surface = button.action == MenuAction::Play ?
+            SDL_Color{19, 83, 101, 255} : SDL_Color{24, 48, 79, 255};
+        fill(renderer, {rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4}, surface);
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         SDL_RenderDebugText(renderer, rect.x + (rect.w - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * button.label.size()) / 2,
                             rect.y + (rect.h - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE) / 2, button.label.c_str());
@@ -546,9 +553,16 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
     SDL_SetRenderDrawColor(renderer, 40, 81, 135, 255);
     SDL_RenderClear(renderer);
     if (game.scene == Scene::Title) {
-        media.backdrop({"sky", 1});
+        fill(renderer, {0, 0, width, height}, {18, 15, 31, 255});
         media.backdrop({"menu", 1}, false);
+        fill(renderer, {80, 0, 480, 117}, {18, 15, 31, 181});
+        const float titleY = 38 + layout.hudY;
+        centered(renderer, titleY, "Dorfplatformer 9", 3);
+        centered(renderer, titleY + 34, "Native Edition", 1.5f);
+        fill(renderer, {80, 248, 480, 112}, {18, 15, 31, 213});
         drawMenuButtons(renderer, game, menu);
+        centered(renderer, std::min(332.0f, layout.jump.y + layout.jump.h + 2),
+                 std::string("Version ") + gameVersion);
         SDL_RenderPresent(renderer);
         return;
     }
@@ -841,6 +855,8 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         if (!SDL_ReadSurfacePixel(blurPixels.get(), edge - 1, middle, &outside, nullptr, nullptr, nullptr) ||
             !SDL_ReadSurfacePixel(blurPixels.get(), edge, middle, &inside, nullptr, nullptr, nullptr) ||
             outside != 255 || inside == 0 || inside == 255) return 1;
+        const auto& titleArt = media.images.at({"menu", 1});
+        if (titleArt.w != 480 || titleArt.h != 360) return 1;
         draw(media, game, {}, false);
         game.start();
         for (int i = 0; i < 120; ++i) game.tick({});
@@ -1048,7 +1064,14 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             }
             const auto buttons = menu.buttons(game);
             if (!buttons.empty()) {
-                if (cancel || (game.paused && InputSystem::isPauseToggleEvent(event))) {
+                if (game.scene == Scene::Title && event.type == SDL_EVENT_MOUSE_MOTION) {
+                    if (SDL_RenderCoordinatesFromWindow(renderer, event.motion.x, event.motion.y,
+                                                        &pointer.x, &pointer.y)) {
+                        for (std::size_t i = 0; i < buttons.size(); ++i) {
+                            if (SDL_PointInRectFloat(&pointer, &buttons[i].rect)) menu.focus = static_cast<int>(i);
+                        }
+                    }
+                } else if (cancel || (game.paused && InputSystem::isPauseToggleEvent(event))) {
                     if (game.paused) {
                         game.paused = false;
                         menu.focus = 0;
@@ -1104,6 +1127,10 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc > 1 && std::string_view(argv[1]) == "--version") {
+            std::cout << "Dorfplatformer 9 Native Edition " << gameVersion << '\n';
+            return 0;
+        }
         const bool check = argc > 1 && std::string_view(argv[1]) == "--check";
         const bool smoke = argc > 1 && std::string_view(argv[1]) == "--smoke";
         const int pathArg = check || smoke ? 2 : 1;
