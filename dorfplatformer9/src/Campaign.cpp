@@ -370,9 +370,14 @@ void Campaign::interact(Controls controls) {
 }
 
 void Campaign::updateActors() {
-    if (theme() == 4) return;
     for (auto& actor : actors) {
         actor.cooldown = std::max(0.0, actor.cooldown - tickSeconds);
+    }
+    actors.erase(std::remove_if(actors.begin(), actors.end(), [](const Actor& actor) {
+        return actor.stomped && actor.cooldown == 0;
+    }), actors.end());
+    if (theme() == 4) return;
+    for (auto& actor : actors) {
         if (actor.health <= 0 || std::abs(actor.position.x - camera) > 425) continue;
         const bool guard = actor.type == 24;
         Point motion{guard ? 0.0 : actor.direction * 2.0, actor.velocityY};
@@ -392,11 +397,15 @@ void Campaign::updateActors() {
             continue;
         }
         if (!near({player.x, player.y + 10}, {actor.position.x, actor.position.y + 13}, 23, 25)) continue;
-        if ((player.y > actor.position.y + 12 && velocity.y < 0) || bounceProtectionTicks > 0 || special()) {
+        if (velocity.y < 0) {
+            actor.health = 0;
+            actor.stomped = true;
+            actor.cooldown = Actor::stompFadeSeconds;
+            bounce(actor.type == 24 ? 14 : 15);
+        } else if (special()) {
             if (actor.cooldown > 0) continue;
             --actor.health;
-            actor.stomped = actor.health == 0 && !special();
-            actor.cooldown = actor.type == 15 ? (actor.stomped ? 0.8 : 0.5) : 0.22;
+            actor.cooldown = actor.type == 15 ? 0.5 : 0.22;
             bounce(actor.type == 24 ? 14 : 15);
         } else {
             damage();
@@ -733,11 +742,11 @@ bool checkCampaign(const Levels& levels) {
     movement.start();
     movement.power = Power::Full;
     movement.scene = Scene::Play;
-    movement.player = {40, 20};
+    movement.player = {40, 8};
     movement.velocity.y = -2;
     movement.tick({});
     if (movement.velocity.y != 32 || movement.actors.front().health != 0 ||
-        !movement.actors.front().stomped || movement.actors.front().cooldown <= 0.5) return false;
+        !movement.actors.front().stomped || movement.actors.front().cooldown != Actor::stompFadeSeconds) return false;
     for (int tick = 1; tick <= 15; ++tick) {
         movement.player = {0, 0};
         movement.velocity = {};
@@ -745,6 +754,9 @@ bool checkCampaign(const Levels& levels) {
         const auto expectedPower = tick < 15 ? Power::Full : Power::Big;
         if (movement.power != expectedPower) return false;
     }
+
+    for (int tick = 0; tick < 5; ++tick) movement.tick({});
+    if (!movement.actors.empty()) return false;
 
     movementLevels[0].objects = {{{0, -18}, 29}};
     const auto jumpHeight = [&](bool holdJump) {

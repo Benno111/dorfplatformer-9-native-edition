@@ -321,8 +321,13 @@ struct Media {
         if (alpha != 255) SDL_SetTextureAlphaMod(texture, 255);
     }
 
-    void fitted(const Key& key, SDL_FRect rect) const {
-        if (const auto* image = findImage(key)) SDL_RenderTexture(renderer, image->texture.get(), nullptr, &rect);
+    void fitted(const Key& key, SDL_FRect rect, Uint8 alpha = 255) const {
+        const auto* image = findImage(key);
+        if (!image) return;
+        auto* texture = image->texture.get();
+        if (alpha != 255) SDL_SetTextureAlphaMod(texture, alpha);
+        SDL_RenderTexture(renderer, texture, nullptr, &rect);
+        if (alpha != 255) SDL_SetTextureAlphaMod(texture, 255);
     }
 
     void backdrop(const Key& key, bool widescreen = true) const {
@@ -531,14 +536,16 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
     for (const auto& actor : game.actors) {
         const bool defeated = actor.health <= 0;
         if (game.theme() == 4 || std::abs(actor.position.x - game.camera) > width / 2 + 80 ||
-            (defeated && (actor.type != 15 || actor.cooldown <= 0))) continue;
+            (defeated && !actor.stomped && (actor.type != 15 || actor.cooldown <= 0))) continue;
         const auto x = xMid + static_cast<float>(actor.position.x);
         const auto y = yMid - static_cast<float>(actor.position.y) - 13;
+        const auto alpha = static_cast<Uint8>(actor.stomped ?
+            255 * std::clamp(actor.cooldown / Actor::stompFadeSeconds, 0.0, 1.0) : 255);
         if (actor.type == 24) {
-            media.sprite({"guard", 1}, x, y, 0.4f, actor.direction < 0);
-        } else if (defeated && actor.stomped && actor.cooldown > 0.5) {
+            media.sprite({"guard", 1}, x, y, 0.4f, actor.direction < 0, 0, alpha);
+        } else if (actor.stomped) {
             // Ball_2 is the flattened stomp costume. Anchor it by its feet.
-            media.fitted({"enemy", 3}, {x - 17.28f, y + 7, 34.56f, 6});
+            media.fitted({"enemy", 3}, {x - 17.28f, y + 7, 34.56f, 6}, alpha);
         } else {
             const int costume = defeated ? 6 + std::clamp(static_cast<int>((0.5 - actor.cooldown) * 10), 0, 4) : 2;
             media.sprite({"enemy", costume}, x, y, 0.6f);

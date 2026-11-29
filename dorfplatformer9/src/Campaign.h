@@ -44,6 +44,7 @@ struct Box {
 };
 
 struct Actor {
+    static constexpr double stompFadeSeconds = 0.3;
     Point position;
     int type;
     int direction = -1;
