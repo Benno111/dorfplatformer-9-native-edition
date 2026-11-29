@@ -131,7 +131,7 @@ struct Audio {
 
 bool tileCollides(int type) {
     switch (type) {
-    case 1: case 6: case 7: case 15: case 17: case 19: case 24: case 25:
+    case 1: case 15: case 16: case 19: case 24: case 25:
         return false;
     default:
         return true;
@@ -140,11 +140,8 @@ bool tileCollides(int type) {
 
 void importMask(SDL_Surface* source, const Image& image, int type, Campaign& game) {
     if (!tileCollides(type)) return;
-    auto& boxes = game.collision.at(type);
-    if (type == 16 || type == 18) {
-        boxes.push_back({-33, 33, -18, 18});
-        return;
-    }
+    // The original entrance swaps to costume 1_15 for its collision lip.
+    auto& boxes = game.collision.at(type == 17 ? 16 : type);
     const int columns = static_cast<int>(std::ceil(image.w * 0.5f));
     const int rows = static_cast<int>(std::ceil(image.h * 0.5f));
     const double left = -image.x * 0.5;
@@ -434,6 +431,16 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
     const int sky = game.backdropIndex();
     media.backdrop({"sky", sky});
     if (sky == 7) media.sprite({"boss_sky", 7}, width / 2.0f, height / 2.0f);
+    const float darkness = game.darkness();
+    if (darkness > 0) {
+        const float fade = darkness * darkness * (3 - 2 * darkness);
+        fill(renderer, {0, 0, width, height}, {0, 0, 0, static_cast<Uint8>(std::lround(255 * fade))});
+    }
+    if (game.scene == Scene::Pipe) {
+        const auto variant = static_cast<int>(game.power) + 1;
+        media.sprite({"transition", variant + 3}, xMid + static_cast<float>(game.player.x),
+                     yMid - static_cast<float>(game.pipeSpriteY()) - 18, 0.25f, game.facing < 0);
+    }
     const auto& objects = game.level().objects;
     for (std::size_t i = 0; i < objects.size(); ++i) {
         const auto& object = objects[i];
@@ -442,10 +449,7 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         const auto x = xMid + static_cast<float>(object.position.x);
         const auto y = yMid - static_cast<float>(object.position.y);
         switch (object.type) {
-        case 1: case 15: case 19: case 24: case 25: break;
-        case 6:
-            if (!game.collected[i]) media.sprite({"tile", 6}, x, y, 0.5f);
-            break;
+        case 1: case 15: case 17: case 19: case 24: case 25: break;
         default:
             media.sprite({"tile", object.type}, x, y - (object.type == 16 ? 3 : 0), 0.5f);
             break;
@@ -489,36 +493,31 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         media.sprite({"fireball", 1}, xMid + static_cast<float>(ball.position.x),
                      yMid - static_cast<float>(ball.position.y), 0.6f, ball.velocity.x < 0);
     }
-    const auto playerX = xMid + static_cast<float>(game.player.x);
+    const float clearWalk = game.scene == Scene::Clear ? static_cast<float>(game.clearWalkProgress()) : 0;
+    const float normalPlayerX = xMid + static_cast<float>(game.player.x);
+    const float playerX = normalPlayerX + (width / 2.0f + 200 - normalPlayerX) * clearWalk;
     const auto playerY = yMid - static_cast<float>(game.player.y);
     const bool small = game.power == Power::Small;
     const auto playerScale = small ? 0.25f : 0.5f;
     if (game.scene == Scene::Death && game.player.y >= game.upper - 210) {
         media.sprite({"transition", static_cast<int>(game.power) + 1}, playerX, playerY - 12, 0.25f);
-    } else if (game.scene == Scene::Pipe) {
-        const auto variant = static_cast<int>(game.power) + 1;
-        media.sprite({"transition", variant + 3},
-                     playerX, playerY - (20.0f - 32.0f * static_cast<float>(game.elapsed)),
-                     0.5f, game.facing < 0);
-    } else if (game.scene != Scene::Death && game.scene != Scene::Expired &&
-               (game.special() || game.invincible == 0 || static_cast<int>(game.invincible * 30) % 2 == 0)) {
+    } else if (game.scene != Scene::Death && game.scene != Scene::Expired && game.scene != Scene::Pipe &&
+               (game.scene == Scene::Clear || game.special() || game.invincible == 0 ||
+                static_cast<int>(game.invincible * 30) % 2 == 0)) {
         const bool swimming = game.theme() == 4;
         const float pivotLift = 11.875f * (playerScale / 0.25f) - 1.0f -
                                 (game.crouched ? 7.0f : 0.0f);
-        const int walk = 1 + static_cast<int>(game.walkFrame);
+        const int walk = clearWalk > 0 ? 1 + static_cast<int>(clearWalk * 20) % 5 : 1 + static_cast<int>(game.walkFrame);
         const int stroke = static_cast<int>(game.elapsed * 6) % 2;
         const int bodyFrame = swimming ? 9 + stroke : game.crouched ? 8 :
-                              !game.grounded ? 7 : walk;
+                              !game.grounded && game.scene != Scene::Clear ? 7 : walk;
         const int faceFrame = swimming ? 10 + stroke : game.crouched ? 9 :
-                              !game.grounded ? 8 : walk + 1;
-        const bool flip = game.facing < 0;
+                              !game.grounded && game.scene != Scene::Clear ? 8 : walk + 1;
+        const bool flip = game.facing < 0 && clearWalk == 0;
         media.sprite({"player_face", faceFrame}, playerX, playerY - pivotLift, playerScale, flip);
         const int invincibleColor = (1 + static_cast<int>(game.elapsed * 60)) % 40 * 5;
         const int color = game.special() ? invincibleColor : game.power == Power::Full ? -54 : 0;
         media.sprite({"player", bodyFrame}, playerX, playerY - pivotLift, playerScale, flip, color);
-    }
-    if (game.darkness() > 0) {
-        fill(renderer, {0, 0, width, height}, {8, 12, 47, static_cast<Uint8>(game.darkness() * 146)});
     }
     if (game.scene == Scene::WorldEnding || game.scene == Scene::Expired) {
         media.sprite({"world_warning", 1}, width / 2.0f, height / 2.0f);
@@ -529,18 +528,17 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         SDL_RenderPresent(renderer);
         return;
     }
+    media.sprite({"hud_day", game.day()}, 240, 180);
+    const float progressX = (game.night() ? 88.4f : 6.8f) + 81.6f * game.clockProgress();
+    media.fitted({"hud_day", 5}, {progressX - 6.95f, 47.02f, 13.9f, 13.9f});
     const double remaining = game.finalNightSeconds();
     if (remaining >= 0) {
         const auto display = std::to_string(remaining);
         for (std::size_t i = 0; i < std::min<std::size_t>(display.size(), 5); ++i) {
             const char digit = display[i];
             const int costume = digit == '.' ? 11 : digit == '0' ? 10 : digit - '0';
-            media.sprite({"hud_digit", costume}, 240 + 20 * static_cast<float>(i), 180);
+            media.sprite({"hud_digit", costume}, 435 + 20 * static_cast<float>(i), 190);
         }
-    } else {
-        const float clockX = 240 + 80 * game.clockProgress() + (game.night() ? 100 : 0);
-        media.sprite({"hud_day", game.day()}, clockX, 180);
-        media.sprite({"hud_day", 5}, clockX, 180);
     }
     if (game.dragonActive()) {
         fill(renderer, {width / 2.0f - 88, 31, 176, 6}, {20, 10, 30, 220});
@@ -548,23 +546,24 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         fill(renderer, {width / 2.0f - 88, 31, static_cast<float>(176 * std::clamp(game.dragonHealth / limit, 0.0, 1.0)), 6},
              {215, 61, 70, 255});
     }
-    if (game.paused || game.scene == Scene::Intro || game.scene == Scene::Clear) {
+    if (game.paused || game.scene == Scene::Intro) {
         fill(renderer, {0, 0, width, height}, {10, 15, 31, 205});
         if (game.paused) {
             centered(renderer, 105, "Paused");
             drawMenuButtons(renderer, game, menu);
         } else if (game.scene == Scene::Intro) {
             media.backdrop({"ending", 1}, false);
-        } else {
-            centered(renderer, 168, "Level clear");
         }
-    } else if (touch) {
+    } else if (touch && game.scene == Scene::Play) {
         drawTouchControls(media, game.power);
     }
     if (game.scene == Scene::Play && !game.paused) {
         fill(renderer, pauseButton, {10, 15, 31, 160});
         fill(renderer, {pauseButton.x + 15, pauseButton.y + 12, 5, 20}, {255, 255, 255, 255});
         fill(renderer, {pauseButton.x + 24, pauseButton.y + 12, 5, 20}, {255, 255, 255, 255});
+    }
+    if (game.scene == Scene::Pipe && game.pipeFade() > 0) {
+        fill(renderer, {0, 0, width, height}, {0, 0, 0, static_cast<Uint8>(255 * game.pipeFade())});
     }
     SDL_RenderPresent(renderer);
 }
@@ -605,6 +604,7 @@ void updateAudio(Audio& audio, Campaign& game) {
         case Sound::Jump: audio.play({"player_sound", game.power == Power::Small ? 2 : 3}); break;
         case Sound::NewDay: audio.play({"day_change", game.day() == 3 ? 2 : 1}); break;
         case Sound::PowerUp: audio.play({"power_sound", 2}); break;
+        case Sound::PowerDown: audio.play({"power_sound", 1}); break;
         case Sound::Fireball: audio.play({"fireball_sound", 1}); break;
         case Sound::FireballHit: audio.play({"dragon_sound", 2}); break;
         case Sound::Stomp: audio.play({"player_sound", 4}); break;
@@ -752,6 +752,25 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         draw(media, game, {}, false);
         game.scene = Scene::Ending;
         game.elapsed = Campaign::endingFadeSeconds / 2;
+        draw(media, game, {}, false);
+        game.start();
+        game.scene = Scene::Play;
+        const auto& map = game.level().objects;
+        const auto entrance = std::find_if(map.begin(), map.end(), [](const Object& object) {
+            return object.type == 16 && object.position.y < 400;
+        });
+        if (entrance == map.end() || game.collision[16].empty() || game.collision[18].empty() ||
+            game.collision[6].empty() || game.collision[7].empty()) return 1;
+        double pipeLip = 0;
+        for (const auto& box : game.collision[16]) {
+            if (box.left <= 0 && box.right >= 0) pipeLip = std::max(pipeLip, box.top);
+        }
+        game.player = {entrance->position.x, entrance->position.y + pipeLip};
+        game.tick({0, false, true});
+        if (game.scene != Scene::Pipe) return 1;
+        for (int i = 0; i < 74; ++i) game.tick({});
+        if (game.scene != Scene::Pipe || game.player.x != (entrance + 1)->position.x ||
+            game.pipeSpriteY() >= game.player.y) return 1;
         draw(media, game, {}, false);
         return 0;
     }

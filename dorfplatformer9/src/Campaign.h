@@ -30,7 +30,7 @@ Levels loadLevels(const std::filesystem::path& path);
 
 enum class Power : int { Small, Big, Full };
 enum class Scene { Title, Intro, Play, Pipe, Death, Clear, Ending, WorldEnding, Expired };
-enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, FireballHit, PowerUp, NewDay, WorldHit, GameOver };
+enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, FireballHit, PowerUp, PowerDown, NewDay, WorldHit, GameOver };
 
 struct Controls {
     float move = 0;
@@ -89,7 +89,7 @@ struct Campaign {
     std::vector<Actor> actors;
     std::vector<Fireball> fireballs;
     std::vector<Point> meteors;
-    std::vector<bool> collected;
+    std::vector<bool> powerBlockContact;
     std::vector<Sound> sounds;
     std::array<std::vector<Box>, 31> collision;
 
@@ -105,6 +105,14 @@ struct Campaign {
     static constexpr double worldEchoSeconds = 410159.0 / 48000;
     static constexpr double endingFadeSeconds = 200 * 0.0513;
     double worldFloodHeight() const;
+    double pipeSpriteY() const;
+    float pipeFade() const;
+    double clearWalkProgress() const;
+    static constexpr double pipeEntrySeconds = 0.95;
+    static constexpr double pipeWarpSeconds = 1.20;
+    static constexpr double pipeExitSeconds = 1.95;
+    static constexpr double clearHoldSeconds = 2;
+    static constexpr double clearExitSeconds = 3;
     bool dragonActive() const { return dragonPhase >= 1 && dragonPhase <= 3; }
     const Level& level() const { return levels.at(levelIndex); }
     void start(int selected = 0);
@@ -112,6 +120,7 @@ struct Campaign {
 
 private:
     Point pipeExit;
+    bool pipeSwitched = false;
     bool downWasHeld = false;
     bool jumpWasHeld = false;
     int jumpHoldTicks = 0;
@@ -138,7 +147,7 @@ private:
     void updateDragon();
     void updateMeteors();
     void bounce(int protectionTicks);
-    void damage();
+    bool damage();
     void die();
     void finish(int next);
 };

@@ -47,7 +47,7 @@ def import_reference(samples, output):
     sounds = {
         "day": ("Teme Day", range(1, 8)),
         "day_change": ("Figur8", (1, 2)),
-        "power_sound": ("Power up", (2,)),
+        "power_sound": ("Power up", (1, 2)),
         "night": ("Teme N", range(1, 7)),
         "player_sound": ("Player", range(1, 5)),
         "pipe_sound": ("Died/Pipie", (2,)),

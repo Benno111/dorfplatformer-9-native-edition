@@ -124,6 +124,23 @@ double Campaign::worldFloodHeight() const {
     return -200 + elapsed * (0.7 / clockStep);
 }
 
+double Campaign::pipeSpriteY() const {
+    if (!pipeSwitched) return player.y - 48 * std::clamp(elapsed / pipeEntrySeconds, 0.0, 1.0);
+    const double progress = (elapsed - pipeWarpSeconds) / (pipeExitSeconds - pipeWarpSeconds);
+    return player.y - 38 * (1 - std::clamp(progress, 0.0, 1.0));
+}
+
+float Campaign::pipeFade() const {
+    constexpr double fadeSeconds = pipeWarpSeconds - pipeEntrySeconds;
+    const double progress = pipeSwitched ? (pipeWarpSeconds + fadeSeconds - elapsed) / fadeSeconds
+                                         : (elapsed - pipeEntrySeconds) / fadeSeconds;
+    return static_cast<float>(std::clamp(progress, 0.0, 1.0));
+}
+
+double Campaign::clearWalkProgress() const {
+    return std::clamp((elapsed - clearHoldSeconds) / (clearExitSeconds - clearHoldSeconds), 0.0, 1.0);
+}
+
 void Campaign::changeScene(Scene next) {
     scene = next;
     elapsed = 0;
@@ -177,7 +194,7 @@ void Campaign::spawn() {
     meteorDrops = 0;
     meteorCooldown = 0;
     meteors.clear();
-    collected.assign(level().objects.size(), false);
+    powerBlockContact.assign(level().objects.size(), false);
     resetActors();
 }
 
@@ -274,14 +291,16 @@ void Campaign::bounce(int protectionTicks) {
     sounds.push_back(Sound::Stomp);
 }
 
-void Campaign::damage() {
-    if (invincible > 0 || bounceProtectionTicks > 0 || special()) return;
+bool Campaign::damage() {
+    if (invincible > 0 || bounceProtectionTicks > 0 || special()) return false;
     if (power == Power::Small) {
         die();
-        return;
+        return true;
     }
     power = static_cast<Power>(static_cast<int>(power) - 1);
     invincible = 1.34;
+    sounds.push_back(Sound::PowerDown);
+    return true;
 }
 
 void Campaign::die() {
@@ -301,7 +320,6 @@ void Campaign::finish(int next) {
 
 void Campaign::interact(Controls controls) {
     const auto& objects = level().objects;
-    const Point body{player.x, player.y + playerHeight(power, crouched) / 2};
     const auto exit = exitPosition();
     const double halfWidth = power == Power::Small ? 5 : 10;
     const Box bodyBounds{player.x - halfWidth, player.x + halfWidth, player.y,
@@ -314,16 +332,32 @@ void Campaign::interact(Controls controls) {
     for (std::size_t i = 0; i < objects.size(); ++i) {
         const auto& object = objects[i];
         const int type = object.type;
-        if (type == 16 && controls.down && !downWasHeld && grounded &&
-            (levelIndex != 5 || day() > 1) &&
-            near(player, {object.position.x, object.position.y + 19}, 38, 26)) {
+        if (type != 6 && type != 7 && type != 16) continue;
+        const Box reach{bodyBounds.left - 1.01, bodyBounds.right + 1.01,
+                        bodyBounds.bottom - 1.01, bodyBounds.top + 1.01};
+        const bool touching = std::any_of(collision[type].begin(), collision[type].end(),
+            [&](const Box& shape) { return overlaps(reach, shape, object.position); });
+        if (type == 16) {
+            if (!touching || !controls.down || downWasHeld || !grounded ||
+                (levelIndex == 5 && day() == 1)) continue;
             pipeExit = objects[i + 1].position;
+            pipeSwitched = false;
+            player.x = object.position.x;
             sounds.push_back(Sound::Pipe);
             changeScene(Scene::Pipe);
             return;
         }
-        if (type == 6 && !collected[i] && near(body, object.position, 26, 35)) {
-            collected[i] = true;
+
+        if (!touching) {
+            powerBlockContact[i] = false;
+            continue;
+        }
+        if (powerBlockContact[i]) continue;
+        if (type == 7) {
+            powerBlockContact[i] = damage();
+            if (scene == Scene::Death) return;
+        } else {
+            powerBlockContact[i] = true;
             if (power == Power::Full) {
                 if (special()) continue;
                 specialRemaining = invincibilityDuration;
@@ -332,7 +366,6 @@ void Campaign::interact(Controls controls) {
             }
             sounds.push_back(Sound::PowerUp);
         }
-        if (type == 7 && near(body, object.position, 23, 26)) damage();
     }
 }
 
@@ -556,24 +589,33 @@ void Campaign::tick(Controls controls) {
         if (elapsed >= 1.2) changeScene(Scene::Play);
         return;
     case Scene::Pipe:
-        if (elapsed < 0.75) return;
-        if (pipeExit.x > 1e15) {
-            worldTime = 2 * dayLength + dawnLength;
-            finish(5);
-            return;
+        if (!pipeSwitched && elapsed >= pipeWarpSeconds) {
+            if (pipeExit.x > 1e15) {
+                worldTime = 2 * dayLength + dawnLength;
+                finish(5);
+                return;
+            }
+            pipeSwitched = true;
+            upper = pipeExit.y > 400 ? 1100 : 0;
+            double lip = 0;
+            for (const auto& shape : collision[18]) {
+                if (shape.left <= 0 && shape.right >= 0) lip = std::max(lip, shape.top);
+            }
+            player = {pipeExit.x, pipeExit.y + (lip > 0 ? lip : 24)};
+            velocity = {};
+            crouched = false;
+            camera = std::max(0.0, player.x);
+            grounded = false;
+            jumpHoldTicks = 0;
+            playerMovementPhase = 0;
+            bounceProtectionTicks = 0;
+            resetActors();
+            std::fill(powerBlockContact.begin(), powerBlockContact.end(), false);
         }
-        upper = pipeExit.y > 400 ? 1100 : 0;
-        player = {pipeExit.x, pipeExit.y + 24};
-        velocity = {};
-        crouched = false;
-        camera = std::max(0.0, player.x);
-        grounded = false;
-        jumpHoldTicks = 0;
-        playerMovementPhase = 0;
-        bounceProtectionTicks = 0;
-        resetActors();
-        downWasHeld = true;
-        changeScene(Scene::Play);
+        if (elapsed >= pipeExitSeconds) {
+            downWasHeld = controls.down;
+            changeScene(Scene::Play);
+        }
         return;
     case Scene::Death:
         if (player.y >= upper - 210) {
@@ -591,7 +633,7 @@ void Campaign::tick(Controls controls) {
         }
         return;
     case Scene::Clear:
-        if (elapsed < 2) return;
+        if (elapsed < (clearNext == 6 ? clearHoldSeconds : clearExitSeconds)) return;
         if (levelIndex == 3 && special()) worldTime = -6;
         specialRemaining = 0;
         if (clearNext == 6) {
@@ -687,6 +729,7 @@ bool checkCampaign(const Levels& levels) {
     Levels movementLevels = levels;
     movementLevels[0].objects = {{{40, 0}, 15}, {{0, 12}, 7}};
     Campaign movement(movementLevels);
+    movement.collision[7] = {{-18, 18, -18, 18}};
     movement.start();
     movement.power = Power::Full;
     movement.scene = Scene::Play;
@@ -760,10 +803,10 @@ bool checkCampaign(const Levels& levels) {
                 }
                 travel.tick({0, false, true});
                 if (travel.scene != Scene::Pipe) return false;
-                for (int frame = 0; frame < 46; ++frame) travel.tick({});
+                for (int frame = 0; frame < (destination.x > 1e15 ? 74 : 120); ++frame) travel.tick({});
                 if (destination.x > 1e15) {
                     if (travel.scene != Scene::Clear || travel.day() != 3) return false;
-                    for (int frame = 0; frame < 125; ++frame) travel.tick({});
+                    for (int frame = 0; frame < 185; ++frame) travel.tick({});
                     if (travel.levelIndex != 5) return false;
                 } else if (travel.scene != Scene::Play || travel.player.x != destination.x ||
                            travel.upper != (destination.y > 400 ? 1100 : 0)) {
@@ -789,7 +832,7 @@ bool checkCampaign(const Levels& levels) {
         if (index == 5) game.dragonPhase = 4;
         game.tick({});
         if (game.scene != Scene::Clear) return false;
-        for (int frame = 0; frame < 125; ++frame) game.tick({});
+        for (int frame = 0; frame < 185; ++frame) game.tick({});
         if (index < 5 && game.levelIndex != index + 1) return false;
         if (index == 5 && game.scene != Scene::Ending) return false;
     }
@@ -803,7 +846,7 @@ bool checkCampaign(const Levels& levels) {
     }
     game.tick({});
     if (game.scene != Scene::Clear) return false;
-    for (int frame = 0; frame < 125; ++frame) game.tick({});
+    for (int frame = 0; frame < 185; ++frame) game.tick({});
     if (game.levelIndex != 4 || game.special() || game.worldTime >= 0) return false;
 
     Levels guardLevels = levels;
@@ -855,8 +898,9 @@ bool checkCampaign(const Levels& levels) {
     if (!ejection.crouched || ejection.player.x != 4 || ejection.player.y != 0) return false;
 
     Levels poweredLevels = levels;
-    poweredLevels[0].objects = {{{0, 12}, 6}, {{0, 12}, 7}};
+    poweredLevels[0].objects = {{{0, 12}, 6}, {{100, 12}, 7}};
     Campaign powered(poweredLevels);
+    powered.collision[6] = powered.collision[7] = {{-18, 18, -18, 18}};
     powered.start();
     powered.power = Power::Full;
     powered.scene = Scene::Play;
@@ -866,12 +910,22 @@ bool checkCampaign(const Levels& levels) {
         powered.power != Power::Full) return false;
     const double frozenTime = powered.worldTime;
     powered.specialRemaining = tickSeconds;
-    powered.player = {0, 0};
+    powered.player = {200, 0};
+    powered.tick({});
+    powered.player = {100, 0};
     powered.velocity = {};
     powered.tick({});
-    if (powered.special() || powered.worldTime != frozenTime || powered.power != Power::Big) return false;
+    if (powered.special() || powered.worldTime <= frozenTime || powered.power != Power::Big) return false;
+    powered.player = {0, 0};
     powered.tick({});
-    if (powered.worldTime <= frozenTime) return false;
+    if (powered.power != Power::Full || powered.special()) return false;
+    powered.tick({});
+    if (powered.special()) return false;
+    powered.player = {200, 0};
+    powered.tick({});
+    powered.player = {0, 0};
+    powered.tick({});
+    if (!powered.special()) return false;
 
     Levels projectileLevels = levels;
     projectileLevels[0].objects = {{{58, 16}, 15}};
