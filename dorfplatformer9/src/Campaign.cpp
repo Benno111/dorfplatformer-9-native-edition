@@ -333,12 +333,14 @@ void Campaign::interact(Controls controls) {
         const auto& object = objects[i];
         const int type = object.type;
         if (type != 6 && type != 7 && type != 16) continue;
-        const Box reach{bodyBounds.left - 1.01, bodyBounds.right + 1.01,
-                        bodyBounds.bottom - 1.01, bodyBounds.top + 1.01};
-        const bool touching = std::any_of(collision[type].begin(), collision[type].end(),
-            [&](const Box& shape) { return overlaps(reach, shape, object.position); });
         if (type == 16) {
-            if (!touching || !controls.down || downWasHeld || !grounded ||
+            const bool onLip = std::any_of(collision[type].begin(), collision[type].end(),
+                [&](const Box& shape) {
+                    return bodyBounds.right > object.position.x + shape.left &&
+                           bodyBounds.left < object.position.x + shape.right &&
+                           std::abs(player.y - (object.position.y + shape.top)) < 1.01;
+                });
+            if (!onLip || !controls.down || downWasHeld || !grounded ||
                 (levelIndex == 5 && day() == 1)) continue;
             pipeExit = objects[i + 1].position;
             pipeSwitched = false;
@@ -348,6 +350,10 @@ void Campaign::interact(Controls controls) {
             return;
         }
 
+        const Box reach{bodyBounds.left - 1.01, bodyBounds.right + 1.01,
+                        bodyBounds.bottom - 1.01, bodyBounds.top + 1.01};
+        const bool touching = std::any_of(collision[type].begin(), collision[type].end(),
+            [&](const Box& shape) { return overlaps(reach, shape, object.position); });
         if (!touching) {
             powerBlockContact[i] = false;
             continue;

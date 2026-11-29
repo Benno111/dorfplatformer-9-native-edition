@@ -18,6 +18,7 @@ namespace {
 namespace fs = std::filesystem;
 constexpr int width = 640;
 constexpr int height = 360;
+constexpr float redPipeYOffset = 3;
 constexpr Uint64 renderFramesPerSecond = 30;
 constexpr Uint64 renderFrameBudget =
     (SDL_NS_PER_SECOND + renderFramesPerSecond - 1) / renderFramesPerSecond;
@@ -132,7 +133,7 @@ struct Audio {
 
 bool tileCollides(int type) {
     switch (type) {
-    case 1: case 15: case 16: case 19: case 24: case 25:
+    case 1: case 15: case 17: case 19: case 24: case 25:
         return false;
     default:
         return true;
@@ -141,12 +142,11 @@ bool tileCollides(int type) {
 
 void importMask(SDL_Surface* source, const Image& image, int type, Campaign& game) {
     if (!tileCollides(type)) return;
-    // The original entrance swaps to costume 1_15 for its collision lip.
-    auto& boxes = game.collision.at(type == 17 ? 16 : type);
+    auto& boxes = game.collision.at(type);
     const int columns = static_cast<int>(std::ceil(image.w * 0.5f));
     const int rows = static_cast<int>(std::ceil(image.h * 0.5f));
     const double left = -image.x * 0.5;
-    const double top = image.y * 0.5;
+    const double top = image.y * 0.5 + (type == 16 ? redPipeYOffset : 0);
     for (int y = 0; y < rows; ++y) {
         int run = -1;
         for (int x = 0; x <= columns; ++x) {
@@ -522,7 +522,7 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
         switch (object.type) {
         case 1: case 15: case 17: case 19: case 24: case 25: break;
         default:
-            media.sprite({"tile", object.type}, x, y - (object.type == 16 ? 3 : 0), 0.5f);
+            media.sprite({"tile", object.type}, x, y - (object.type == 16 ? redPipeYOffset : 0), 0.5f);
             break;
         }
     }
@@ -846,6 +846,16 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         for (const auto& box : game.collision[16]) {
             if (box.left <= 0 && box.right >= 0) pipeLip = std::max(pipeLip, box.top);
         }
+        const auto& redPipe = media.images.at({"tile", 16});
+        if (std::abs(pipeLip - (redPipe.y * 0.5 + redPipeYOffset)) > 0.01) return 1;
+        const auto solidAt = [&](double x, double y) {
+            return std::any_of(game.collision[16].begin(), game.collision[16].end(),
+                [&](const Box& box) {
+                    return x > box.left && x < box.right && y > box.bottom && y < box.top;
+                });
+        };
+        if (!solidAt(-35, pipeLip - 2) || !solidAt(35, pipeLip - 2) ||
+            !solidAt(0, pipeLip - 35) || solidAt(30, pipeLip - 35)) return 1;
         game.player = {entrance->position.x, entrance->position.y + pipeLip};
         game.tick({0, false, true});
         if (game.scene != Scene::Pipe) return 1;
