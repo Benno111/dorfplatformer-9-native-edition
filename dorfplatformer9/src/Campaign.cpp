@@ -249,10 +249,15 @@ void Campaign::move(Point& point, double& speed, bool horizontal, double halfWid
     // Scratch rounds half ties toward positive infinity. Movement still uses the sign of velocity.
     const double distance = horizontal ? std::abs(std::floor(speed + 0.5)) : std::floor(std::abs(speed) + 0.5);
     const double direction = speed < 0 ? -1 : 1;
+    const bool playerWalking = horizontal && &point == &player;
     for (int i = 0; i < distance; ++i) {
         Point next = point;
         (horizontal ? next.x : next.y) += direction;
-        if (blocked({next.x - halfWidth, next.x + halfWidth, next.y, next.y + height})) {
+        const bool hitsSolid = blocked({next.x - halfWidth, next.x + halfWidth, next.y, next.y + height});
+        // An embedded player can walk through the overlap until fully clear.
+        // Checking each step prevents walking back into a wall after exiting.
+        if (hitsSolid && !(playerWalking &&
+            blocked({point.x - halfWidth, point.x + halfWidth, point.y, point.y + height}))) {
             if (&point == &player && !horizontal && speed < 0) grounded = true;
             speed = 0;
             return;
@@ -515,7 +520,6 @@ void Campaign::updatePlayer(Controls controls) {
         player.x = -220;
         velocity.x = 18;
     }
-    eject(player, velocity, width, height, -facing);
     velocity.y -= backdropIndex() == 3 ? 1.0 : 1.96;
     if (currentTheme == 4) velocity.y = controls.jump ? 4 : std::max(-4.0, velocity.y);
     const bool rising = velocity.y > 0;
@@ -553,7 +557,6 @@ void Campaign::tick(Controls controls) {
         player = {pipeExit.x, pipeExit.y + 24};
         velocity = {};
         crouched = false;
-        eject(player, velocity, power == Power::Small ? 5 : 10, playerHeight(power, false), -facing);
         camera = std::max(0.0, player.x);
         grounded = false;
         jumpHoldTicks = 0;
@@ -801,7 +804,7 @@ bool checkCampaign(const Levels& levels) {
     ejection.scene = Scene::Play;
     ejection.player = {2, 0};
     ejection.tick({});
-    if (ejection.player.y != 18 || !ejection.grounded || ejection.actors.front().position.y != 18) return false;
+    if (ejection.player.x != 2 || ejection.player.y != 0 || ejection.actors.front().position.y != 18) return false;
 
     ejectionLevels[0].objects = {{{0, 0}, 29}, {{36, 0}, 29}};
     ejection.collision[29] = {{-18, 18, -60, 60}};
@@ -809,7 +812,16 @@ bool checkCampaign(const Levels& levels) {
     ejection.scene = Scene::Play;
     ejection.player = {18, 0};
     ejection.tick({});
-    if (ejection.player.x != -28) return false;
+    if (ejection.player.x != 18 || ejection.player.y != 0) return false;
+    ejection.tick({1, false, false});
+    ejection.tick({1, false, false});
+    if (ejection.player.x != 22 || ejection.player.y != 0) return false;
+    for (int i = 0; i < 12; ++i) ejection.tick({1, false, false});
+    if (ejection.player.x < 64) return false;
+    ejection.player = {64, 0};
+    ejection.velocity = {};
+    for (int i = 0; i < 4; ++i) ejection.tick({-1, false, false});
+    if (ejection.player.x != 64) return false;
 
     ejectionLevels[0].objects = {{{0, -18}, 29}, {{0, 48}, 29}};
     ejection.collision[29] = {{-18, 18, -18, 18}};
