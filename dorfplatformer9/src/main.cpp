@@ -258,29 +258,61 @@ struct PauseBlur {
 };
 
 struct MenuArt {
-    static constexpr float rasterScale = 2;
     fs::path fontPath;
     mutable std::map<int, Owned<TTF_Font, TTF_CloseFont>> fonts;
     mutable std::map<std::pair<int, std::string>, Owned<SDL_Texture, SDL_DestroyTexture>> labels;
-    Owned<SDL_Texture, SDL_DestroyTexture> button{nullptr, SDL_DestroyTexture};
+    mutable std::map<std::pair<int, int>, Owned<SDL_Texture, SDL_DestroyTexture>> buttons;
+    SDL_FRect presentation{0, 0, width, height};
 
-    explicit MenuArt(SDL_Renderer* renderer) {
-        constexpr int side = 16;
-        constexpr float radius = 6;
-        Owned<SDL_Surface, SDL_DestroySurface> surface(
-            SDL_CreateSurface(side, side, SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
-        if (!surface) throw std::runtime_error(SDL_GetError());
-        for (int y = 0; y < side; ++y) {
-            for (int x = 0; x < side; ++x) {
-                const float dx = std::max(0.0f, std::abs(x + 0.5f - side / 2.0f) - (side / 2.0f - radius));
-                const float dy = std::max(0.0f, std::abs(y + 0.5f - side / 2.0f) - (side / 2.0f - radius));
-                const auto alpha = static_cast<Uint8>(255 * std::clamp(radius + 0.5f - std::hypot(dx, dy), 0.0f, 1.0f));
-                SDL_WriteSurfacePixel(surface.get(), x, y, 255, 255, 255, alpha);
-            }
+    void updatePresentation(SDL_Renderer* renderer) {
+        SDL_FRect next{};
+        if (!SDL_GetRenderLogicalPresentationRect(renderer, &next) || next.w <= 0 || next.h <= 0) return;
+        if (next.w != presentation.w || next.h != presentation.h) {
+            labels.clear();
+            fonts.clear();
+            buttons.clear();
         }
-        button.reset(SDL_CreateTextureFromSurface(renderer, surface.get()));
-        if (!button) throw std::runtime_error(SDL_GetError());
-        SDL_SetTextureScaleMode(button.get(), SDL_SCALEMODE_LINEAR);
+        presentation = next;
+    }
+
+    void drawAtPixels(SDL_Renderer* renderer, SDL_Texture* texture, float x, float y,
+                      SDL_Color color) const {
+        const float sx = presentation.w / width;
+        const float sy = presentation.h / height;
+        const float left = std::round(presentation.x + x * sx - texture->w / 2.0f);
+        const float top = std::round(presentation.y + y * sy - texture->h / 2.0f);
+        const SDL_FRect rect{(left - presentation.x) / sx, (top - presentation.y) / sy,
+                             texture->w / sx, texture->h / sy};
+        SDL_SetTextureColorMod(texture, color.r, color.g, color.b);
+        SDL_RenderTexture(renderer, texture, nullptr, &rect);
+    }
+
+    void button(SDL_Renderer* renderer, const SDL_FRect& rect, SDL_Color color) const {
+        const int w = std::max(1, static_cast<int>(std::lround(rect.w * presentation.w / width)));
+        const int h = std::max(1, static_cast<int>(std::lround(rect.h * presentation.h / height)));
+        const auto key = std::make_pair(w, h);
+        auto cached = buttons.find(key);
+        if (cached == buttons.end()) {
+            const float radius = std::min(6 * presentation.h / height, std::min(w, h) / 2.0f);
+            Owned<SDL_Surface, SDL_DestroySurface> surface(
+                SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+            if (!surface) throw std::runtime_error(SDL_GetError());
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const float dx = std::max(0.0f, std::abs(x + 0.5f - w / 2.0f) - (w / 2.0f - radius));
+                    const float dy = std::max(0.0f, std::abs(y + 0.5f - h / 2.0f) - (h / 2.0f - radius));
+                    const auto alpha = static_cast<Uint8>(255 * std::clamp(radius + 0.5f - std::hypot(dx, dy), 0.0f, 1.0f));
+                    SDL_WriteSurfacePixel(surface.get(), x, y, 255, 255, 255, alpha);
+                }
+            }
+            Owned<SDL_Texture, SDL_DestroyTexture> texture(
+                SDL_CreateTextureFromSurface(renderer, surface.get()), SDL_DestroyTexture);
+            if (!texture) throw std::runtime_error(SDL_GetError());
+            SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_LINEAR);
+            cached = buttons.emplace(key, std::move(texture)).first;
+        }
+        drawAtPixels(renderer, cached->second.get(), rect.x + rect.w / 2, rect.y + rect.h / 2, color);
     }
 
     void label(SDL_Renderer* renderer, float x, float y, int size, const std::string& value,
@@ -291,15 +323,17 @@ struct MenuArt {
                                 y - SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE / 2.0f, value.c_str());
             return;
         }
-        const auto key = std::make_pair(size, value);
+        const int pixels = std::max(1, static_cast<int>(std::lround(size * presentation.h / height)));
+        const auto key = std::make_pair(pixels, value);
         auto rendered = labels.find(key);
         if (rendered == labels.end()) {
-            auto font = fonts.find(size);
+            auto font = fonts.find(pixels);
             if (font == fonts.end()) {
                 Owned<TTF_Font, TTF_CloseFont> face(
-                    TTF_OpenFont(fontPath.string().c_str(), size * rasterScale), TTF_CloseFont);
+                    TTF_OpenFont(fontPath.string().c_str(), static_cast<float>(pixels)), TTF_CloseFont);
                 if (!face) throw std::runtime_error("Could not load menu font: " + std::string(SDL_GetError()));
-                font = fonts.emplace(size, std::move(face)).first;
+                TTF_SetFontHinting(face.get(), TTF_HINTING_LIGHT);
+                font = fonts.emplace(pixels, std::move(face)).first;
             }
             Owned<SDL_Surface, SDL_DestroySurface> surface(
                 TTF_RenderText_Blended(font->second.get(), value.c_str(), value.size(), {255, 255, 255, 255}),
@@ -309,13 +343,10 @@ struct MenuArt {
                 SDL_CreateTextureFromSurface(renderer, surface.get()), SDL_DestroyTexture);
             if (!texture) throw std::runtime_error(SDL_GetError());
             SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_LINEAR);
+            SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND);
             rendered = labels.emplace(key, std::move(texture)).first;
         }
-        auto* texture = rendered->second.get();
-        const float w = texture->w / rasterScale, h = texture->h / rasterScale;
-        const SDL_FRect rect{x - w / 2, y - h / 2, w, h};
-        SDL_SetTextureColorMod(texture, color.r, color.g, color.b);
-        SDL_RenderTexture(renderer, texture, nullptr, &rect);
+        drawAtPixels(renderer, rendered->second.get(), x, y, color);
     }
 };
 
@@ -328,7 +359,7 @@ struct Media {
     Audio audio;
     std::size_t soundCount = 0;
 
-    Media(SDL_Renderer* renderer, bool nativeScene) : renderer(renderer), pauseBlur(renderer, nativeScene), menuArt(renderer) {}
+    Media(SDL_Renderer* renderer, bool nativeScene) : renderer(renderer), pauseBlur(renderer, nativeScene) {}
 
     void load(const fs::path& root, Campaign& game, bool verifyUiPixels) {
         auto file = openGameData(root / "media.txt");
@@ -586,9 +617,7 @@ void drawMenuButtons(const Media& media, const Campaign& game, const MenuState& 
         const bool focused = static_cast<int>(i) == menu.focus;
         const SDL_Color face = focused ? SDL_Color{154, 238, 214, 255} : SDL_Color{31, 36, 58, 255};
         const SDL_Color ink = focused ? SDL_Color{21, 39, 45, 255} : SDL_Color{255, 255, 255, 255};
-        auto* texture = media.menuArt.button.get();
-        SDL_SetTextureColorMod(texture, face.r, face.g, face.b);
-        SDL_RenderTexture9Grid(renderer, texture, nullptr, 7, 7, 7, 7, 1, &rect);
+        media.menuArt.button(renderer, rect, face);
         media.menuArt.label(renderer, rect.x + rect.w / 2, rect.y + rect.h / 2, 20, button.label, ink);
     }
 }
@@ -605,6 +634,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
           const ScreenLayout& layout = {}) {
     const auto& pauseButton = layout.pause;
     auto* renderer = media.renderer;
+    media.menuArt.updatePresentation(renderer);
     SDL_SetRenderDrawColor(renderer, 40, 81, 135, 255);
     SDL_RenderClear(renderer);
     if (game.scene == Scene::Title) {
@@ -913,8 +943,32 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         const auto& titleArt = media.images.at({"menu", 1});
         if (titleArt.w != 480 || titleArt.h != 360 || media.menuArt.fontPath.empty()) return 1;
         draw(media, game, {}, false);
-        if (media.menuArt.labels.count({40, "Dorfplatformer 9"}) != 1 ||
-            media.menuArt.labels.count({20, "Play"}) != 1) return 1;
+        if (media.menuArt.labels.count({80, "Dorfplatformer 9"}) != 1 ||
+            media.menuArt.labels.count({40, "Play"}) != 1) return 1;
+        if (!SDL_SetWindowSize(window, 1235, 603) || !SDL_SyncWindow(window)) return 1;
+        draw(media, game, {}, false);
+        if (media.menuArt.labels.count({67, "Dorfplatformer 9"}) != 1 ||
+            media.menuArt.labels.count({34, "Play"}) != 1 ||
+            media.menuArt.labels.count({80, "Dorfplatformer 9"}) != 0) return 1;
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        media.menuArt.label(renderer, 160, 40, 20, "Play");
+        media.menuArt.button(renderer, {420, 24, 60, 32}, {255, 255, 255, 255});
+        Owned<SDL_Surface, SDL_DestroySurface> menuPixels(
+            SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+        if (!menuPixels) return 1;
+        // Both text and button edges should contain partial coverage on black.
+        bool smoothText = false, smoothButton = false;
+        for (int y = 0; y < std::min(110, menuPixels->h) && !(smoothText && smoothButton); ++y) {
+            for (int x = 0; x < menuPixels->w; ++x) {
+                Uint8 red = 0;
+                if (SDL_ReadSurfacePixel(menuPixels.get(), x, y, &red, nullptr, nullptr, nullptr) &&
+                    red > 0 && red < 255) {
+                    (x < menuPixels->w / 2 ? smoothText : smoothButton) = true;
+                }
+            }
+        }
+        if (!smoothText || !smoothButton) return 1;
         game.start();
         for (int i = 0; i < 120; ++i) game.tick({});
         if (!game.grounded || game.scene != Scene::Play || game.player.y < -80) return 1;
