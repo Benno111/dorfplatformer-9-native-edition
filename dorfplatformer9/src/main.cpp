@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <set>
 
 namespace {
 namespace fs = std::filesystem;
@@ -217,6 +218,7 @@ struct Media {
     SDL_Renderer* renderer;
     PauseBlur pauseBlur;
     std::map<Key, Image> images;
+    mutable std::set<Key> missingImages;
     Audio audio;
     std::size_t soundCount = 0;
 
@@ -291,11 +293,28 @@ struct Media {
         return image.colors.emplace(color, std::move(texture)).first->second.get();
     }
 
+    const Image* findImage(const Key& key) const {
+        const auto found = images.find(key);
+        if (found != images.end()) return &found->second;
+        if (missingImages.insert(key).second) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_RENDER, "Missing image %s costume %d",
+                        key.first.c_str(), key.second);
+        }
+
+        // Older or incomplete asset sets can lack an animation frame.
+        // Use the matching standing layer so the player stays visible.
+        const Key fallback = key.first == "transition" || key.first == "player" ? Key{"player", 1} :
+                             key.first == "player_face" ? Key{"player_face", 2} : Key{};
+        const auto replacement = images.find(fallback);
+        return replacement == images.end() ? nullptr : &replacement->second;
+    }
+
     void sprite(const Key& key, float x, float y, float scale = 1, bool flip = false, int color = 0, Uint8 alpha = 255) const {
-        const auto& image = images.at(key);
-        const float pivot = flip ? image.w - image.x : image.x;
-        const SDL_FRect rect{x - pivot * scale, y - image.y * scale, image.w * scale, image.h * scale};
-        auto* texture = spriteTexture(image, color);
+        const auto* image = findImage(key);
+        if (!image) return;
+        const float pivot = flip ? image->w - image->x : image->x;
+        const SDL_FRect rect{x - pivot * scale, y - image->y * scale, image->w * scale, image->h * scale};
+        auto* texture = spriteTexture(*image, color);
         if (alpha != 255) SDL_SetTextureAlphaMod(texture, alpha);
         SDL_RenderTextureRotated(renderer, texture, nullptr, &rect, 0, nullptr,
                                  flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
@@ -303,13 +322,13 @@ struct Media {
     }
 
     void fitted(const Key& key, SDL_FRect rect) const {
-        SDL_RenderTexture(renderer, images.at(key).texture.get(), nullptr, &rect);
+        if (const auto* image = findImage(key)) SDL_RenderTexture(renderer, image->texture.get(), nullptr, &rect);
     }
 
     void backdrop(const Key& key, bool widescreen = true) const {
         const float artworkWidth = widescreen ? width : 480;
         const SDL_FRect rect{(width - artworkWidth) / 2, 0, artworkWidth, height};
-        SDL_RenderTexture(renderer, images.at(key).texture.get(), nullptr, &rect);
+        if (const auto* image = findImage(key)) SDL_RenderTexture(renderer, image->texture.get(), nullptr, &rect);
     }
 };
 
@@ -580,8 +599,10 @@ void draw(const Media& media, const Campaign& game, const MenuState& menu, bool 
     media.fitted({"hud_day", 5}, {progressX - 6.95f, 47.02f, 13.9f, 13.9f});
     const double remaining = game.finalNightSeconds();
     if (remaining >= 0) {
-        const auto display = std::to_string(remaining);
-        for (std::size_t i = 0; i < std::min<std::size_t>(display.size(), 5); ++i) {
+        const int centiseconds = static_cast<int>(std::lround(remaining * 100));
+        const auto display = std::to_string(centiseconds / 100) + "." +
+                             std::to_string(centiseconds / 10 % 10) + std::to_string(centiseconds % 10);
+        for (std::size_t i = 0; i < display.size(); ++i) {
             const char digit = display[i];
             const int costume = digit == '.' ? 11 : digit == '0' ? 10 : digit - '0';
             media.sprite({"hud_digit", costume}, 435 + 20 * static_cast<float>(i), 190);
@@ -825,6 +846,39 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         if (game.scene != Scene::Pipe || game.player.x != (entrance + 1)->position.x ||
             game.pipeSpriteY() >= game.player.y) return 1;
         draw(media, game, {}, false);
+        Levels damageLevels = levels;
+        damageLevels[0].objects = {{{0, 0}, 7}};
+        Campaign wounded(damageLevels);
+        wounded.collision = game.collision;
+        wounded.start();
+        wounded.scene = Scene::Play;
+        wounded.power = Power::Full;
+        const auto hit = [&]() {
+            wounded.invincible = 0;
+            wounded.player = {120, 0};
+            wounded.tick({});
+            wounded.player = {0, 0};
+            wounded.velocity = {};
+            wounded.tick({});
+        };
+        hit();
+        if (wounded.power != Power::Big) return 1;
+        draw(media, wounded, {}, true);
+        hit();
+        if (wounded.power != Power::Small) return 1;
+        draw(media, wounded, {}, true);
+        hit();
+        if (wounded.scene != Scene::Death) return 1;
+        draw(media, wounded, {}, true);
+        for (int i = 0; i < 340; ++i) wounded.tick({});
+        if (wounded.scene != Scene::Play) return 1;
+        draw(media, wounded, {}, true);
+        if (!media.missingImages.empty()) return 1;
+
+        // A package missing a death frame must still render the player.
+        auto deathImage = media.images.extract({"transition", 1});
+        if (deathImage.empty() || media.findImage({"transition", 1}) != media.findImage({"player", 1})) return 1;
+        media.images.insert(std::move(deathImage));
         return 0;
     }
 
