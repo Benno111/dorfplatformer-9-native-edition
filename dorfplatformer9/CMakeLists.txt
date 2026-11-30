@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Dorfplatformer9 VERSION 0.1.0 LANGUAGES C CXX)
+project(Dorfplatformer9 VERSION 1.0 LANGUAGES C CXX)
 
 option(DORF_FETCH_SDL "Build the pinned SDL libraries from source" OFF)
 if(DORF_FETCH_SDL)

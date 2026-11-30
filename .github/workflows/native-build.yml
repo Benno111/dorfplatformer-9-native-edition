@@ -150,7 +150,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install FFmpeg
-        run: brew install ffmpeg
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+          "$(brew --prefix ffmpeg-full)/bin/ffmpeg" -hide_banner -h encoder=libvorbis | grep 'Encoder libvorbis'
       - name: Build iOS app
         env:
           DORF_IOS_SDK: ${{ matrix.sdk }}

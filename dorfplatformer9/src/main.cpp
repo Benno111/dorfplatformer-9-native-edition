@@ -31,6 +31,17 @@ constexpr bool nativeGameplay = true;
 #else
 constexpr bool nativeGameplay = ios;
 #endif
+#if defined(SDL_PLATFORM_ANDROID)
+constexpr bool mobile = true;
+#else
+constexpr bool mobile = ios;
+#endif
+
+int phoneViewWidth(int pixelWidth, int pixelHeight) {
+    if (pixelHeight <= 0) return width;
+    return std::max(width, static_cast<int>(std::lround(double(pixelWidth) * height / pixelHeight)));
+}
+
 constexpr float redPipeYOffset = 3;
 constexpr Uint64 frameBudget(Uint64 framesPerSecond) {
     return (SDL_NS_PER_SECOND + framesPerSecond - 1) / framesPerSecond;
@@ -194,6 +205,7 @@ struct PauseBlur {
     bool native;
     int sceneWidth = 0;
     int sceneHeight = 0;
+    int sceneLogicalWidth = 0;
 
     static Texture makeLayer(SDL_Renderer* renderer, int w, int h) {
         Texture layer(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
@@ -212,9 +224,9 @@ struct PauseBlur {
         }
     }
 
-    bool begin(SDL_Renderer* renderer) {
+    bool begin(SDL_Renderer* renderer, int logicalWidth = width) {
         if (!layers.back()) return false;
-        int w = width, h = height;
+        int w = logicalWidth, h = height;
         if (native) {
             SDL_FRect presentation{};
             if (!SDL_GetRenderLogicalPresentationRect(renderer, &presentation)) return false;
@@ -222,10 +234,10 @@ struct PauseBlur {
             h = static_cast<int>(std::lround(presentation.h));
             if (w <= 0 || h <= 0) return false;
         }
-        if (w != sceneWidth || h != sceneHeight) {
+        if (w != sceneWidth || h != sceneHeight || logicalWidth != sceneLogicalWidth) {
             auto layer = makeLayer(renderer, w, h);
             if (!layer || !SDL_SetRenderTarget(renderer, layer.get())) return false;
-            if (native && !SDL_SetRenderLogicalPresentation(renderer, width, height,
+            if (native && !SDL_SetRenderLogicalPresentation(renderer, logicalWidth, height,
                                                              SDL_LOGICAL_PRESENTATION_STRETCH)) {
                 SDL_SetRenderTarget(renderer, nullptr);
                 return false;
@@ -233,6 +245,7 @@ struct PauseBlur {
             layers.front() = std::move(layer);
             sceneWidth = w;
             sceneHeight = h;
+            sceneLogicalWidth = logicalWidth;
             return true;
         }
         return SDL_SetRenderTarget(renderer, layers.front().get());
@@ -268,21 +281,23 @@ struct MenuArt {
     mutable std::map<std::pair<int, std::string>, Owned<SDL_Texture, SDL_DestroyTexture>> labels;
     mutable std::map<std::pair<int, int>, Owned<SDL_Texture, SDL_DestroyTexture>> buttons;
     SDL_FRect presentation{0, 0, width, height};
+    int logicalWidth = width;
 
-    void updatePresentation(SDL_Renderer* renderer) {
+    void updatePresentation(SDL_Renderer* renderer, int viewWidth) {
         SDL_FRect next{};
         if (!SDL_GetRenderLogicalPresentationRect(renderer, &next) || next.w <= 0 || next.h <= 0) return;
-        if (next.w != presentation.w || next.h != presentation.h) {
+        if (next.w != presentation.w || next.h != presentation.h || viewWidth != logicalWidth) {
             labels.clear();
             fonts.clear();
             buttons.clear();
         }
         presentation = next;
+        logicalWidth = viewWidth;
     }
 
     void drawAtPixels(SDL_Renderer* renderer, SDL_Texture* texture, float x, float y,
                       SDL_Color color) const {
-        const float sx = presentation.w / width;
+        const float sx = presentation.w / logicalWidth;
         const float sy = presentation.h / height;
         const float left = std::round(presentation.x + x * sx - texture->w / 2.0f);
         const float top = std::round(presentation.y + y * sy - texture->h / 2.0f);
@@ -293,7 +308,7 @@ struct MenuArt {
     }
 
     void button(SDL_Renderer* renderer, const SDL_FRect& rect, SDL_Color color) const {
-        const int w = std::max(1, static_cast<int>(std::lround(rect.w * presentation.w / width)));
+        const int w = std::max(1, static_cast<int>(std::lround(rect.w * presentation.w / logicalWidth)));
         const int h = std::max(1, static_cast<int>(std::lround(rect.h * presentation.h / height)));
         const auto key = std::make_pair(w, h);
         auto cached = buttons.find(key);
@@ -491,9 +506,9 @@ struct Media {
         if (alpha != 255) SDL_SetTextureAlphaMod(texture, 255);
     }
 
-    void backdrop(const Key& key, bool widescreen = true) const {
-        const float artworkWidth = widescreen ? width : 480;
-        const SDL_FRect rect{(width - artworkWidth) / 2, 0, artworkWidth, height};
+    void backdrop(const Key& key, bool widescreen = true, int viewWidth = width) const {
+        const float artworkWidth = widescreen ? viewWidth : 480;
+        const SDL_FRect rect{(viewWidth - artworkWidth) / 2, 0, artworkWidth, height};
         if (const auto* image = findImage(key)) SDL_RenderTexture(renderer, image->texture.get(), nullptr, &rect);
     }
 };
@@ -511,14 +526,20 @@ constexpr SDL_FRect fireButton{width - 98, 166, 84, 84};
 constexpr SDL_FRect pauseButton{width - 56, 12, 44, 44};
 
 struct ScreenLayout {
+    int viewWidth = width;
     SDL_FRect left = leftButton, right = rightButton, jump = jumpButton;
     SDL_FRect down = downButton, fire = fireButton, pause = pauseButton;
     float hudX = 0, hudY = 0;
 
+    explicit ScreenLayout(int viewportWidth = width) : viewWidth(viewportWidth) {
+        const int extra = viewWidth - width;
+        for (auto* button : {&jump, &down, &fire, &pause}) button->x += extra;
+    }
+
     void applySafeArea(const SDL_Rect& safe) {
         hudX = static_cast<float>(std::max(0, safe.x));
         hudY = static_cast<float>(std::max(0, safe.y));
-        const auto rightInset = static_cast<float>(std::max(0, width - safe.x - safe.w));
+        const auto rightInset = static_cast<float>(std::max(0, viewWidth - safe.x - safe.w));
         const auto bottomInset = static_cast<float>(std::max(0, height - safe.y - safe.h));
         left.x += hudX;
         right.x += hudX;
@@ -549,7 +570,7 @@ struct Touch {
         }
     }
 
-    Controls controls(const ScreenLayout& layout = {}) const {
+    Controls controls(const ScreenLayout& layout = ScreenLayout{}) const {
         Controls result;
         bool left = false, right = false;
         for (const auto& [id, p] : points) {
@@ -575,11 +596,11 @@ struct MenuButton {
 struct MenuState {
     int focus = 0;
 
-    std::vector<MenuButton> buttons(const Campaign& game) const {
-        constexpr float x = width / 2.0f - 108;
+    std::vector<MenuButton> buttons(const Campaign& game, int viewWidth = width) const {
+        const float x = viewWidth / 2.0f - 108;
         if (game.scene == Scene::Title) {
-            return {{{width / 2.0f - 146, 267, 176, 44}, "Play", MenuAction::Play},
-                    {{width / 2.0f + 42, 267, 104, 44}, "Exit", MenuAction::Exit}};
+            return {{{viewWidth / 2.0f - 146, 267, 176, 44}, "Play", MenuAction::Play},
+                    {{viewWidth / 2.0f + 42, 267, 104, 44}, "Exit", MenuAction::Exit}};
         }
         if (game.paused) {
             return {{{x, 133, 216, 38}, "Resume", MenuAction::Resume},
@@ -613,9 +634,9 @@ struct MenuState {
     }
 };
 
-void drawMenuButtons(const Media& media, const Campaign& game, const MenuState& menu) {
+void drawMenuButtons(const Media& media, const Campaign& game, const MenuState& menu, int viewWidth) {
     auto* renderer = media.renderer;
-    const auto buttons = menu.buttons(game);
+    const auto buttons = menu.buttons(game, viewWidth);
     for (std::size_t i = 0; i < buttons.size(); ++i) {
         const auto& button = buttons[i];
         const auto& rect = button.rect;
@@ -636,57 +657,59 @@ void drawTouchControls(const Media& media, Power power, const ScreenLayout& layo
 }
 
 void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
-          const ScreenLayout& layout = {}) {
+          const ScreenLayout& layout = ScreenLayout{}) {
     const auto& pauseButton = layout.pause;
+    const int viewWidth = layout.viewWidth;
+    const SDL_FRect viewport{0, 0, static_cast<float>(viewWidth), height};
     auto* renderer = media.renderer;
-    media.menuArt.updatePresentation(renderer);
+    media.menuArt.updatePresentation(renderer, viewWidth);
     SDL_SetRenderDrawColor(renderer, 40, 81, 135, 255);
     SDL_RenderClear(renderer);
     if (game.scene == Scene::Title) {
-        fill(renderer, {0, 0, width, height}, {18, 15, 31, 255});
-        media.backdrop({"menu", 1}, false);
-        fill(renderer, {80, 0, 480, 117}, {18, 15, 31, 181});
+        fill(renderer, viewport, {18, 15, 31, 255});
+        media.backdrop({"menu", 1}, false, viewWidth);
+        fill(renderer, {(viewWidth - 480) / 2.0f, 0, 480, 117}, {18, 15, 31, 181});
         const float titleY = 51 + layout.hudY;
-        media.menuArt.label(renderer, width / 2.0f, titleY, 40, "Dorfplatformer 9");
-        media.menuArt.label(renderer, width / 2.0f, titleY + 34, 20, "Native Edition");
-        fill(renderer, {80, 248, 480, 112}, {18, 15, 31, 213});
-        drawMenuButtons(media, game, menu);
-        media.menuArt.label(renderer, width / 2.0f, std::min(332.0f, layout.jump.y + layout.jump.h + 2),
+        media.menuArt.label(renderer, viewWidth / 2.0f, titleY, 40, "Dorfplatformer 9");
+        media.menuArt.label(renderer, viewWidth / 2.0f, titleY + 34, 20, "Native Edition");
+        fill(renderer, {(viewWidth - 480) / 2.0f, 248, 480, 112}, {18, 15, 31, 213});
+        drawMenuButtons(media, game, menu, viewWidth);
+        media.menuArt.label(renderer, viewWidth / 2.0f, std::min(332.0f, layout.jump.y + layout.jump.h + 2),
                             14, std::string("Version ") + gameVersion);
         SDL_RenderPresent(renderer);
         return;
     }
 
     if (game.scene == Scene::Ending) {
-        media.backdrop({"ending", 1}, false);
+        media.backdrop({"ending", 1}, false, viewWidth);
         const float progress = static_cast<float>(std::clamp(game.elapsed / Campaign::endingFadeSeconds, 0.0, 1.0));
-        media.sprite({"ending", 2}, width / 2.0f, height / 2.0f, 0.5f - 0.35f * progress,
+        media.sprite({"ending", 2}, viewWidth / 2.0f, height / 2.0f, 0.5f - 0.35f * progress,
                      false, 0, static_cast<Uint8>(255 * (1 - progress)));
-        if (game.paused) drawMenuButtons(media, game, menu);
+        if (game.paused) drawMenuButtons(media, game, menu, viewWidth);
         SDL_RenderPresent(renderer);
         return;
     }
     if (game.scene == Scene::Expired && game.elapsed >= Campaign::worldEchoSeconds) {
-        fill(renderer, {0, 0, width, height}, {0, 0, 0, 255});
-        media.backdrop({"game_over", 2}, false);
-        media.menuArt.label(renderer, width / 2.0f, 150, 26, "Game Over", {255, 112, 112, 255});
-        drawMenuButtons(media, game, menu);
+        fill(renderer, viewport, {0, 0, 0, 255});
+        media.backdrop({"game_over", 2}, false, viewWidth);
+        media.menuArt.label(renderer, viewWidth / 2.0f, 150, 26, "Game Over", {255, 112, 112, 255});
+        drawMenuButtons(media, game, menu, viewWidth);
         SDL_RenderPresent(renderer);
         return;
     }
 
-    const bool drawingToBlur = (game.paused || game.scene == Scene::Play) && media.pauseBlur.begin(renderer);
+    const bool drawingToBlur = (game.paused || game.scene == Scene::Play) && media.pauseBlur.begin(renderer, viewWidth);
     if (drawingToBlur) SDL_RenderClear(renderer);
 
-    const float xMid = width / 2.0f - static_cast<float>(game.camera);
+    const float xMid = viewWidth / 2.0f - static_cast<float>(game.camera);
     const float yMid = height / 2.0f + game.upper;
     const int sky = game.backdropIndex();
-    media.backdrop({"sky", sky});
-    if (sky == 7) media.sprite({"boss_sky", 7}, width / 2.0f, height / 2.0f);
+    media.backdrop({"sky", sky}, true, viewWidth);
+    if (sky == 7) media.sprite({"boss_sky", 7}, viewWidth / 2.0f, height / 2.0f);
     const float darkness = game.darkness();
     if (darkness > 0) {
         const float fade = darkness * darkness * (3 - 2 * darkness);
-        fill(renderer, {0, 0, width, height}, {0, 0, 0, static_cast<Uint8>(std::lround(255 * fade))});
+        fill(renderer, viewport, {0, 0, 0, static_cast<Uint8>(std::lround(255 * fade))});
     }
     if (game.scene == Scene::Pipe) {
         const auto variant = static_cast<int>(game.power) + 1;
@@ -696,7 +719,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
     const auto& objects = game.level().objects;
     for (std::size_t i = 0; i < objects.size(); ++i) {
         const auto& object = objects[i];
-        if (std::abs(object.position.x - game.camera) > width / 2 + 90 ||
+        if (std::abs(object.position.x - game.camera) > viewWidth / 2 + 90 ||
             std::abs(object.position.y - game.upper) > 450) continue;
         const auto x = xMid + static_cast<float>(object.position.x);
         const auto y = yMid - static_cast<float>(object.position.y);
@@ -708,7 +731,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         }
     }
     const Point exit = game.exitPosition();
-    if ((exit.y > 400) == (game.upper != 0) && std::abs(exit.x - game.camera) < width / 2 + 40) {
+    if ((exit.y > 400) == (game.upper != 0) && std::abs(exit.x - game.camera) < viewWidth / 2 + 40) {
         const auto x = xMid + static_cast<float>(exit.x);
         const auto y = yMid - static_cast<float>(exit.y);
         media.sprite({"flag", 1}, x, y);
@@ -716,7 +739,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
     }
     for (const auto& actor : game.actors) {
         const bool defeated = actor.health <= 0;
-        if (game.theme() == 4 || std::abs(actor.position.x - game.camera) > width / 2 + 80 ||
+        if (game.theme() == 4 || std::abs(actor.position.x - game.camera) > viewWidth / 2 + 80 ||
             (defeated && !actor.stomped && (actor.type != 15 || actor.cooldown <= 0))) continue;
         const auto x = xMid + static_cast<float>(actor.position.x);
         const auto y = yMid - static_cast<float>(actor.position.y) - 13;
@@ -749,7 +772,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
     }
     const float clearWalk = game.scene == Scene::Clear ? static_cast<float>(game.clearWalkProgress()) : 0;
     const float normalPlayerX = xMid + static_cast<float>(game.player.x);
-    const float playerX = normalPlayerX + (width / 2.0f + 200 - normalPlayerX) * clearWalk;
+    const float playerX = normalPlayerX + (viewWidth / 2.0f + 200 - normalPlayerX) * clearWalk;
     const auto playerY = yMid - static_cast<float>(game.player.y);
     const bool small = game.power == Power::Small;
     const auto playerScale = small ? 0.25f : 0.5f;
@@ -774,10 +797,10 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         media.sprite({"player", bodyFrame}, playerX, playerY - pivotLift, playerScale, flip, color);
     }
     if (game.scene == Scene::WorldEnding || game.scene == Scene::Expired) {
-        media.sprite({"world_warning", 1}, width / 2.0f, height / 2.0f);
+        media.sprite({"world_warning", 1}, viewWidth / 2.0f, height / 2.0f);
         const auto floodY = game.scene == Scene::Expired ? 0.0f :
                             height / 2.0f - static_cast<float>(game.worldFloodHeight());
-        media.sprite({"world_flood", 1}, width / 2.0f, floodY);
+        media.sprite({"world_flood", 1}, viewWidth / 2.0f, floodY);
         if (touch && game.scene == Scene::WorldEnding) drawTouchControls(media, game.power, layout);
         SDL_RenderPresent(renderer);
         return;
@@ -797,19 +820,19 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         }
     }
     if (game.dragonActive()) {
-        fill(renderer, {width / 2.0f - 88, 31, 176, 6}, {20, 10, 30, 220});
+        fill(renderer, {viewWidth / 2.0f - 88, 31, 176, 6}, {20, 10, 30, 220});
         const auto limit = game.dragonPhase == 3 ? 5 : 3;
-        fill(renderer, {width / 2.0f - 88, 31, static_cast<float>(176 * std::clamp(game.dragonHealth / limit, 0.0, 1.0)), 6},
+        fill(renderer, {viewWidth / 2.0f - 88, 31, static_cast<float>(176 * std::clamp(game.dragonHealth / limit, 0.0, 1.0)), 6},
              {215, 61, 70, 255});
     }
     if (drawingToBlur) media.pauseBlur.composite(renderer, game.paused ? nullptr : &pauseButton);
     if (game.paused || game.scene == Scene::Intro) {
-        fill(renderer, {0, 0, width, height}, {10, 15, 31, static_cast<Uint8>(game.paused ? 108 : 205)});
+        fill(renderer, viewport, {10, 15, 31, static_cast<Uint8>(game.paused ? 108 : 205)});
         if (game.paused) {
-            media.menuArt.label(renderer, width / 2.0f, 105, 30, "Paused");
-            drawMenuButtons(media, game, menu);
+            media.menuArt.label(renderer, viewWidth / 2.0f, 105, 30, "Paused");
+            drawMenuButtons(media, game, menu, viewWidth);
         } else if (game.scene == Scene::Intro) {
-            media.backdrop({"ending", 1}, false);
+            media.backdrop({"ending", 1}, false, viewWidth);
         }
     } else if (touch && game.scene == Scene::Play) {
         drawTouchControls(media, game.power, layout);
@@ -820,7 +843,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         fill(renderer, {pauseButton.x + 24, pauseButton.y + 12, 5, 20}, {255, 255, 255, 255});
     }
     if (game.scene == Scene::Pipe && game.pipeFade() > 0) {
-        fill(renderer, {0, 0, width, height}, {0, 0, 0, static_cast<Uint8>(255 * game.pipeFade())});
+        fill(renderer, viewport, {0, 0, 0, static_cast<Uint8>(255 * game.pipeFade())});
     }
     SDL_RenderPresent(renderer);
 }
@@ -988,6 +1011,18 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         for (int i = 0; i < 8; ++i) game.tick({1, true, false});
         if (game.player.x <= x || game.grounded) return 1;
         draw(media, game, {}, true);
+        const int wide = phoneViewWidth(2340, 1080);
+        if (wide != 780 || phoneViewWidth(1024, 768) != width ||
+            phoneViewWidth(2400, 1080) != 800) return 1;
+        if (!SDL_SetWindowSize(window, wide * 2, height * 2) || !SDL_SyncWindow(window) ||
+            !SDL_SetRenderLogicalPresentation(renderer, wide, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) return 1;
+        ScreenLayout phoneLayout(wide);
+        phoneLayout.applySafeArea({22, 0, wide - 44, height - 12});
+        if (phoneLayout.pause.x != wide - 56 - 22 || phoneLayout.left.x != 36) return 1;
+        draw(media, game, {}, true, phoneLayout);
+        if (media.pauseBlur.sceneWidth != wide * 2 || media.pauseBlur.sceneLogicalWidth != wide ||
+            SDL_GetRenderTarget(renderer) != nullptr) return 1;
+        if (!SDL_SetRenderLogicalPresentation(renderer, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) return 1;
         for (int i = 1; i < 6; ++i) {
             game.start(i);
             for (int j = 0; j < 90; ++j) game.tick({});
@@ -1146,17 +1181,29 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     InputSystem pads;
     pads.scanConnected();
     Touch touch;
-    touch.visible = ios;
+    touch.visible = mobile;
+    int viewWidth = width;
     bool running = true;
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     auto previous = SDL_GetTicksNS();
     SimulationClock simulation;
     while (running) {
         const auto frameStart = SDL_GetTicksNS();
-        if (ios) SDL_PumpEvents();
-        ScreenLayout layout;
+        if (mobile) {
+            SDL_PumpEvents();
+            int pixelWidth = 0, pixelHeight = 0;
+            if (SDL_GetRenderOutputSize(renderer, &pixelWidth, &pixelHeight)) {
+                const int nextWidth = phoneViewWidth(pixelWidth, pixelHeight);
+                if (nextWidth != viewWidth &&
+                    SDL_SetRenderLogicalPresentation(renderer, nextWidth, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
+                    viewWidth = nextWidth;
+                    touch.points.clear();
+                }
+            }
+        }
+        ScreenLayout layout(viewWidth);
         SDL_Rect safe{};
-        if (ios && SDL_GetRenderSafeArea(renderer, &safe)) layout.applySafeArea(safe);
+        if (mobile && SDL_GetRenderSafeArea(renderer, &safe)) layout.applySafeArea(safe);
         SDL_Event event;
         while (running && SDL_PollEvent(&event)) {
             pads.handleEvent(event);
@@ -1185,7 +1232,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
                 pointer = touch.points.at(event.tfinger.fingerID);
                 pointerDown = true;
             }
-            const auto buttons = menu.buttons(game);
+            const auto buttons = menu.buttons(game, viewWidth);
             if (!buttons.empty()) {
                 if (game.scene == Scene::Title && event.type == SDL_EVENT_MOUSE_MOTION) {
                     if (SDL_RenderCoordinatesFromWindow(renderer, event.motion.x, event.motion.y,
