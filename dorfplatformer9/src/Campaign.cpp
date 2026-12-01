@@ -14,7 +14,6 @@ namespace {
 constexpr double invincibilityDuration = 12 * 165879.0 / 48000; // Twelve Jungle loops.
 constexpr double tickSeconds = SimulationClock::tickSeconds;
 constexpr double clockStep = 0.0513;
-const double deathSoundSeconds = 411311.0 / 48000 / std::exp2(90.0 / 120);
 constexpr double gameOverSeconds = 760367.0 / 48000;
 constexpr double daylightLength = 1320 * clockStep;
 constexpr double sunset = 100 * clockStep;
@@ -681,7 +680,7 @@ void Campaign::tick(Controls controls) {
             const double steps = elapsed / clockStep;
             player.y = deathStartY + steps * (velocity.y - (steps + 1) / 2);
         }
-        if (elapsed >= deathSoundSeconds && player.y < upper - 210) {
+        if (elapsed >= worldEchoSeconds && player.y < upper - 210) {
             power = Power::Big;
             specialRemaining = 0;
             spawn();
@@ -1073,6 +1072,8 @@ bool checkCampaign(const Levels& levels) {
     }
     if (loaded.player.y - deathStart < 14 || loaded.player.y - deathStart > 19) return false;
     for (int frame = 0; frame < 340; ++frame) loaded.tick({});
+    if (loaded.scene != Scene::Death) return false;
+    for (int frame = 340; frame < 520; ++frame) loaded.tick({});
     if (loaded.scene != Scene::Play || loaded.levelIndex != 0 || loaded.power != Power::Big) return false;
     loaded.start();
     loaded.scene = Scene::Play;

@@ -122,11 +122,10 @@ struct Audio {
         if (auto* clip = get(key)) MIX_PlayAudio(mixer.get(), clip);
     }
 
-    void playSequence(const Key& key, float frequency = 1) const {
+    void playSequence(const Key& key) const {
         if (!sequence) return;
         MIX_StopTrack(sequence.get(), 0);
         if (auto* clip = get(key); clip && MIX_SetTrackAudio(sequence.get(), clip)) {
-            MIX_SetTrackFrequencyRatio(sequence.get(), frequency);
             MIX_PlayTrack(sequence.get(), 0);
         }
     }
@@ -657,6 +656,26 @@ void drawTouchControls(const Media& media, Power power, const ScreenLayout& layo
     if (power == Power::Full) media.fitted({"touch_button", 5}, layout.fire);
 }
 
+void drawGlobe(const Media& media, const Campaign& game, int viewWidth) {
+    constexpr float referenceWidth = 480;
+    const auto* backdrop = media.findImage({"ending", 1});
+    if (backdrop) {
+        // Scratch limits the costume to 150% of the authored stage dimensions.
+        const auto scale = std::min({1.0f, 1.5f * referenceWidth / backdrop->w, 1.5f * height / backdrop->h});
+        media.sprite({"ending", 1}, viewWidth / 2.0f, height / 2.0f, scale);
+    }
+    constexpr float growthPerStep = 0.95f / ((720 * 2 + 25 + 50) * 3);
+    const auto steps = static_cast<float>(200 * game.elapsed / Campaign::endingFadeSeconds);
+    if (game.scene == Scene::Intro) {
+        media.sprite({"ending", 2}, viewWidth / 2.0f, height / 2.0f,
+                     0.05f + growthPerStep * std::min(steps, 60.0f));
+    } else {
+        const auto progress = std::clamp(steps / 200, 0.0f, 1.0f);
+        media.sprite({"ending", 2}, viewWidth / 2.0f, height / 2.0f, 0.5f - growthPerStep * 200 * progress,
+                     false, 0, static_cast<Uint8>(255 * (1 - progress)));
+    }
+}
+
 void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
           const ScreenLayout& layout = ScreenLayout{}) {
     const auto& pauseButton = layout.pause;
@@ -681,12 +700,9 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         return;
     }
 
-    if (game.scene == Scene::Ending) {
-        media.backdrop({"ending", 1}, false, viewWidth);
-        const float progress = static_cast<float>(std::clamp(game.elapsed / Campaign::endingFadeSeconds, 0.0, 1.0));
-        media.sprite({"ending", 2}, viewWidth / 2.0f, height / 2.0f, 0.5f - 0.35f * progress,
-                     false, 0, static_cast<Uint8>(255 * (1 - progress)));
-        if (game.paused) drawMenuButtons(media, game, menu, viewWidth);
+    if (!game.paused && (game.scene == Scene::Ending || game.scene == Scene::Intro)) {
+        fill(renderer, viewport, {0, 0, 0, 255});
+        drawGlobe(media, game, viewWidth);
         SDL_RenderPresent(renderer);
         return;
     }
@@ -831,14 +847,10 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
              {215, 61, 70, 255});
     }
     if (drawingToBlur) media.pauseBlur.composite(renderer, game.paused ? nullptr : &pauseButton);
-    if (game.paused || game.scene == Scene::Intro) {
-        fill(renderer, viewport, {10, 15, 31, static_cast<Uint8>(game.paused ? 108 : 205)});
-        if (game.paused) {
-            media.menuArt.label(renderer, viewWidth / 2.0f, 105, 30, "Paused");
-            drawMenuButtons(media, game, menu, viewWidth);
-        } else if (game.scene == Scene::Intro) {
-            media.backdrop({"ending", 1}, false, viewWidth);
-        }
+    if (game.paused) {
+        fill(renderer, viewport, {10, 15, 31, 108});
+        media.menuArt.label(renderer, viewWidth / 2.0f, 105, 30, "Paused");
+        drawMenuButtons(media, game, menu, viewWidth);
     } else if (touch && game.scene == Scene::Play) {
         drawTouchControls(media, game.power, layout);
     }
@@ -896,9 +908,6 @@ void updateAudio(Audio& audio, Campaign& game) {
         case Sound::Stomp: audio.play({"player_sound", 4}); break;
         case Sound::Pipe: audio.play({"pipe_sound", 2}); break;
         case Sound::Death:
-            audio.play({"death_sound", 1});
-            audio.playSequence({"player_sound", 1}, std::exp2(90.0f / 120));
-            break;
         case Sound::WorldHit:
             audio.play({"death_sound", 1});
             audio.playSequence({"death_sound", 3});
@@ -1011,6 +1020,16 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         }
         if (!smoothText || !smoothButton) return 1;
         game.start();
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        drawGlobe(media, game, width);
+        Owned<SDL_Surface, SDL_DestroySurface> globePixels(
+            SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+        if (!globePixels) return 1;
+        Uint8 blue = 0;
+        // The reference scale puts this point in the globe's blue sky.
+        if (!SDL_ReadSurfacePixel(globePixels.get(), (width / 2 + 130) * globePixels->w / width,
+                                  globePixels->h / 2, nullptr, nullptr, &blue, nullptr) || blue < 200) return 1;
         for (int i = 0; i < 120; ++i) game.tick({});
         if (!game.grounded || game.scene != Scene::Play || game.player.y < -80) return 1;
         const auto x = game.player.x;
@@ -1170,8 +1189,12 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         draw(media, wounded, {}, true);
         hit();
         if (wounded.scene != Scene::Death) return 1;
+        updateAudio(media.audio, wounded);
+        auto* echo = media.audio.get({"death_sound", 3});
+        if (!echo || !media.audio.sequence || MIX_GetTrackAudio(media.audio.sequence.get()) != echo ||
+            MIX_AudioFramesToMS(echo, MIX_GetAudioDuration(echo)) < 8500) return 1;
         draw(media, wounded, {}, true);
-        for (int i = 0; i < 340; ++i) wounded.tick({});
+        for (int i = 0; i < 520; ++i) wounded.tick({});
         if (wounded.scene != Scene::Play) return 1;
         draw(media, wounded, {}, true);
         if (!media.missingImages.empty()) return 1;

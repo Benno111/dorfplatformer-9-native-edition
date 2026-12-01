@@ -73,7 +73,7 @@ def import_reference(samples, output):
         "day_change": ("Figur8", (1, 2)),
         "power_sound": ("Power up", (1, 2)),
         "night": ("Teme N", sorted(themes | {6})),
-        "player_sound": ("Player", range(1, 5)),
+        "player_sound": ("Player", range(2, 5)),
         "pipe_sound": ("Died/Pipie", (2,)),
         "goal_sound": ("Fane+", (4,)),
         "fireball_sound": ("Ball", (1,)),
