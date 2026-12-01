@@ -375,13 +375,33 @@ void Campaign::interact(Controls controls) {
     }
 }
 
+void Campaign::killActor(Actor& actor, bool fireball) {
+    actor.health = 0;
+    sounds.push_back(Sound::Kill);
+    if (actor.type == 24) {
+        actor.death = ActorDeath::Launch;
+        actor.velocityY = 22;
+    } else {
+        actor.death = fireball ? ActorDeath::Fire : ActorDeath::Vanish;
+        actor.cooldown = fireball ? 0.5 : 0;
+    }
+}
+
 void Campaign::updateActors() {
     for (auto& actor : actors) {
-        actor.cooldown = std::max(0.0, actor.cooldown - tickSeconds);
+        if (actor.death == ActorDeath::Launch) {
+            actor.velocityY -= 2;
+            actor.position.y += actor.velocityY;
+        } else {
+            actor.cooldown = std::max(0.0, actor.cooldown - tickSeconds);
+        }
     }
-    actors.erase(std::remove_if(actors.begin(), actors.end(), [](const Actor& actor) {
-        return actor.stomped && actor.cooldown == 0;
-    }), actors.end());
+    const auto removeDefeated = [this](const Actor& actor) {
+        if (actor.health > 0) return false;
+        if (actor.death == ActorDeath::Launch) return actor.position.y < upper - 250;
+        return actor.cooldown == 0;
+    };
+    actors.erase(std::remove_if(actors.begin(), actors.end(), removeDefeated), actors.end());
     if (theme() == 4) return;
     for (auto& actor : actors) {
         if (actor.health <= 0 || std::abs(actor.position.x - camera) > 425) continue;
@@ -403,15 +423,12 @@ void Campaign::updateActors() {
             continue;
         }
         if (!near({player.x, player.y + 10}, {actor.position.x, actor.position.y + 13}, 23, 25)) continue;
-        if (velocity.y < 0) {
+        if (special()) {
+            killActor(actor, false);
+        } else if (velocity.y < 0) {
             actor.health = 0;
-            actor.stomped = true;
+            actor.death = ActorDeath::Stomp;
             actor.cooldown = Actor::stompFadeSeconds;
-            bounce(actor.type == 24 ? 14 : 15);
-        } else if (special()) {
-            if (actor.cooldown > 0) continue;
-            --actor.health;
-            actor.cooldown = actor.type == 15 ? 0.5 : 0.22;
             bounce(actor.type == 24 ? 14 : 15);
         } else {
             damage();
@@ -444,10 +461,8 @@ void Campaign::updateFireballs(bool fire) {
 
         for (auto& actor : actors) {
             if (actor.health <= 0 || !near(ball.position, {actor.position.x, actor.position.y + 12}, 18, 22)) continue;
-            actor.health = 0;
-            actor.cooldown = 0.5;
+            killActor(actor, true);
             ball.ticksLeft = 0;
-            sounds.push_back(Sound::Stomp);
             break;
         }
     }
@@ -484,7 +499,7 @@ void Campaign::updateDragon() {
             dragonHealth -= dragonPhase == 1 ? (movingRight ? 0.10 : 0.30)
                                              : (movingRight ? 0.01 : 0.05);
             ball.ticksLeft = 0;
-            sounds.push_back(Sound::FireballHit);
+            sounds.push_back(Sound::Kill);
         }
         if (near({player.x, player.y + 15}, dragon, 76, 63)) {
             if (special()) dragonHealth = 0;
@@ -750,7 +765,7 @@ bool checkCampaign(const Levels& levels) {
     movement.velocity.y = -2;
     movement.tick({});
     if (movement.velocity.y != 32 || movement.actors.front().health != 0 ||
-        !movement.actors.front().stomped || movement.actors.front().cooldown != Actor::stompFadeSeconds) return false;
+        movement.actors.front().death != ActorDeath::Stomp || movement.actors.front().cooldown != Actor::stompFadeSeconds) return false;
     for (int tick = 1; tick <= 15; ++tick) {
         movement.player = {0, 0};
         movement.velocity = {};
@@ -761,6 +776,29 @@ bool checkCampaign(const Levels& levels) {
 
     for (int tick = 0; tick < 5; ++tick) movement.tick({});
     if (!movement.actors.empty()) return false;
+
+    movementLevels[0].objects = {{{40, 0}, 15}, {{53, 0}, 24}};
+    Campaign specialKill(movementLevels);
+    specialKill.start();
+    specialKill.scene = Scene::Play;
+    specialKill.player = {43, 8};
+    specialKill.specialRemaining = 1;
+    specialKill.tick({});
+    if (specialKill.actors[0].death != ActorDeath::Vanish ||
+        specialKill.actors[1].death != ActorDeath::Launch || specialKill.velocity.y >= 0 ||
+        std::count(specialKill.sounds.begin(), specialKill.sounds.end(), Sound::Kill) != 2) return false;
+    const auto guardY = specialKill.actors[1].position.y;
+    specialKill.tick({});
+    if (specialKill.actors.size() != 1 || specialKill.actors[0].position.y <= guardY) return false;
+
+    Campaign projectileKill(movementLevels);
+    projectileKill.start();
+    projectileKill.scene = Scene::Play;
+    projectileKill.player = {-100, 0};
+    projectileKill.fireballs.push_back({{28, 12}, {12, 2}, 10});
+    projectileKill.tick({});
+    if (projectileKill.actors[0].death != ActorDeath::Fire || !projectileKill.fireballs.empty() ||
+        std::count(projectileKill.sounds.begin(), projectileKill.sounds.end(), Sound::Kill) != 1) return false;
 
     movementLevels[0].objects = {{{0, -18}, 29}};
     const auto jumpHeight = [&](bool holdJump) {

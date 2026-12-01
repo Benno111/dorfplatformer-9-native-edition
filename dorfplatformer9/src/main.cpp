@@ -485,14 +485,14 @@ struct Media {
         return replacement == images.end() ? nullptr : &replacement->second;
     }
 
-    void sprite(const Key& key, float x, float y, float scale = 1, bool flip = false, int color = 0, Uint8 alpha = 255) const {
+    void sprite(const Key& key, float x, float y, float scale = 1, bool flip = false, int color = 0, Uint8 alpha = 255, double degrees = 0) const {
         const auto* image = findImage(key);
         if (!image) return;
         const float pivot = flip ? image->w - image->x : image->x;
         const SDL_FRect rect{x - pivot * scale, y - image->y * scale, image->w * scale, image->h * scale};
         auto* texture = spriteTexture(*image, color);
         if (alpha != 255) SDL_SetTextureAlphaMod(texture, alpha);
-        SDL_RenderTextureRotated(renderer, texture, nullptr, &rect, 0, nullptr,
+        SDL_RenderTextureRotated(renderer, texture, nullptr, &rect, degrees, nullptr,
                                  flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
         if (alpha != 255) SDL_SetTextureAlphaMod(texture, 255);
     }
@@ -739,15 +739,18 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
     }
     for (const auto& actor : game.actors) {
         const bool defeated = actor.health <= 0;
+        const bool stomped = actor.death == ActorDeath::Stomp;
+        const bool launched = actor.death == ActorDeath::Launch;
+        const bool burning = actor.death == ActorDeath::Fire;
         if (game.theme() == 4 || std::abs(actor.position.x - game.camera) > viewWidth / 2 + 80 ||
-            (defeated && !actor.stomped && (actor.type != 15 || actor.cooldown <= 0))) continue;
+            (defeated && !stomped && !launched && !burning)) continue;
         const auto x = xMid + static_cast<float>(actor.position.x);
         const auto y = yMid - static_cast<float>(actor.position.y) - 13;
-        const auto alpha = static_cast<Uint8>(actor.stomped ?
+        const auto alpha = static_cast<Uint8>(stomped ?
             255 * std::clamp(actor.cooldown / Actor::stompFadeSeconds, 0.0, 1.0) : 255);
         if (actor.type == 24) {
-            media.sprite({"guard", 1}, x, y, 0.4f, actor.direction < 0, 0, alpha);
-        } else if (actor.stomped) {
+            media.sprite({"guard", 1}, x, y, 0.4f, !launched && actor.direction < 0, 0, alpha, launched ? 180 : 0);
+        } else if (stomped) {
             // Ball_2 is the flattened stomp costume. Anchor it by its feet.
             media.fitted({"enemy", 3}, {x - 17.28f, y + 7, 34.56f, 6}, alpha);
         } else {
@@ -886,7 +889,7 @@ void updateAudio(Audio& audio, Campaign& game) {
         case Sound::PowerUp: audio.play({"power_sound", 2}); break;
         case Sound::PowerDown: audio.play({"power_sound", 1}); break;
         case Sound::Fireball: audio.play({"fireball_sound", 1}); break;
-        case Sound::FireballHit: audio.play({"dragon_sound", 2}); break;
+        case Sound::Kill: audio.play({"dragon_sound", 2}); break;
         case Sound::Stomp: audio.play({"player_sound", 4}); break;
         case Sound::Pipe: audio.play({"pipe_sound", 2}); break;
         case Sound::Death:
