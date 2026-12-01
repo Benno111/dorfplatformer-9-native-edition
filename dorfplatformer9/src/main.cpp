@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace {
 namespace fs = std::filesystem;
@@ -716,9 +717,8 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         media.sprite({"transition", variant + 3}, xMid + static_cast<float>(game.player.x),
                      yMid - static_cast<float>(game.pipeSpriteY()) - 18, 0.25f, game.facing < 0);
     }
-    const auto& objects = game.level().objects;
-    for (std::size_t i = 0; i < objects.size(); ++i) {
-        const auto& object = objects[i];
+    std::set<std::tuple<double, double, int>> drawnPipes;
+    for (const auto& object : game.level().objects) {
         if (std::abs(object.position.x - game.camera) > viewWidth / 2 + 90 ||
             std::abs(object.position.y - game.upper) > 450) continue;
         const auto x = xMid + static_cast<float>(object.position.x);
@@ -726,6 +726,8 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         switch (object.type) {
         case 1: case 15: case 17: case 19: case 24: case 25: break;
         default:
+            if ((object.type == 16 || object.type == 18) &&
+                !drawnPipes.emplace(object.position.x, object.position.y, object.type).second) break;
             media.sprite({"tile", object.type}, x, y - (object.type == 16 ? redPipeYOffset : 0), 0.5f);
             break;
         }
@@ -889,7 +891,8 @@ void updateAudio(Audio& audio, Campaign& game) {
         case Sound::PowerUp: audio.play({"power_sound", 2}); break;
         case Sound::PowerDown: audio.play({"power_sound", 1}); break;
         case Sound::Fireball: audio.play({"fireball_sound", 1}); break;
-        case Sound::Kill: audio.play({"dragon_sound", 2}); break;
+        case Sound::DragonHit: audio.play({"dragon_sound", 2}); break;
+        case Sound::Kill:
         case Sound::Stomp: audio.play({"player_sound", 4}); break;
         case Sound::Pipe: audio.play({"pipe_sound", 2}); break;
         case Sound::Death:

@@ -6,6 +6,8 @@
 #include <SDL3/SDL.h>
 
 #include <memory>
+#include <set>
+#include <tuple>
 #include <stdexcept>
 
 namespace {
@@ -62,11 +64,37 @@ Levels loadLevels(const std::filesystem::path& path) {
                 throw std::runtime_error("Invalid object in level " + level.name);
             }
         }
+        using Placement = std::tuple<double, double, int>;
+        const auto placement = [](const Object& object) {
+            return Placement{object.position.x, object.position.y, object.type};
+        };
+        std::set<Placement> pipeDestinations;
         for (std::size_t j = 0; j < count; ++j) {
-            if (level.objects[j].type == 16 && (++j == count || level.objects[j].type != 18)) {
+            if (level.objects[j].type != 16) continue;
+            if (++j == count || level.objects[j].type != 18) {
                 throw std::runtime_error("Missing pipe destination in level " + level.name);
             }
+            pipeDestinations.insert(placement(level.objects[j]));
         }
+        // Keep the paired destination row even when a loose copy appears earlier.
+        std::set<Placement> seen;
+        std::set<std::pair<Placement, Placement>> pipePairs;
+        std::vector<Object> unique;
+        unique.reserve(count);
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto& object = level.objects[j];
+            const auto key = placement(object);
+            if (object.type == 16) {
+                const auto& destination = level.objects[++j];
+                if (pipePairs.emplace(key, placement(destination)).second) {
+                    unique.push_back(object);
+                    unique.push_back(destination);
+                }
+            } else if (pipeDestinations.count(key) == 0 && seen.insert(key).second) {
+                unique.push_back(object);
+            }
+        }
+        level.objects = std::move(unique);
     }
     std::string extra;
     if (input >> extra) throw std::runtime_error("Unexpected data after the six campaign levels");
@@ -375,15 +403,15 @@ void Campaign::interact(Controls controls) {
     }
 }
 
-void Campaign::killActor(Actor& actor, bool fireball) {
+void Campaign::killActor(Actor& actor) {
     actor.health = 0;
     sounds.push_back(Sound::Kill);
     if (actor.type == 24) {
         actor.death = ActorDeath::Launch;
         actor.velocityY = 22;
     } else {
-        actor.death = fireball ? ActorDeath::Fire : ActorDeath::Vanish;
-        actor.cooldown = fireball ? 0.5 : 0;
+        actor.death = ActorDeath::Fire;
+        actor.cooldown = 0.5;
     }
 }
 
@@ -424,7 +452,7 @@ void Campaign::updateActors() {
         }
         if (!near({player.x, player.y + 10}, {actor.position.x, actor.position.y + 13}, 23, 25)) continue;
         if (special()) {
-            killActor(actor, false);
+            killActor(actor);
         } else if (velocity.y < 0) {
             actor.health = 0;
             actor.death = ActorDeath::Stomp;
@@ -461,7 +489,7 @@ void Campaign::updateFireballs(bool fire) {
 
         for (auto& actor : actors) {
             if (actor.health <= 0 || !near(ball.position, {actor.position.x, actor.position.y + 12}, 18, 22)) continue;
-            killActor(actor, true);
+            killActor(actor);
             ball.ticksLeft = 0;
             break;
         }
@@ -499,7 +527,7 @@ void Campaign::updateDragon() {
             dragonHealth -= dragonPhase == 1 ? (movingRight ? 0.10 : 0.30)
                                              : (movingRight ? 0.01 : 0.05);
             ball.ticksLeft = 0;
-            sounds.push_back(Sound::Kill);
+            sounds.push_back(Sound::DragonHit);
         }
         if (near({player.x, player.y + 15}, dragon, 76, 63)) {
             if (special()) dragonHealth = 0;
@@ -784,12 +812,15 @@ bool checkCampaign(const Levels& levels) {
     specialKill.player = {43, 8};
     specialKill.specialRemaining = 1;
     specialKill.tick({});
-    if (specialKill.actors[0].death != ActorDeath::Vanish ||
+    if (specialKill.actors[0].death != ActorDeath::Fire ||
         specialKill.actors[1].death != ActorDeath::Launch || specialKill.velocity.y >= 0 ||
         std::count(specialKill.sounds.begin(), specialKill.sounds.end(), Sound::Kill) != 2) return false;
     const auto guardY = specialKill.actors[1].position.y;
     specialKill.tick({});
-    if (specialKill.actors.size() != 1 || specialKill.actors[0].position.y <= guardY) return false;
+    if (specialKill.actors.size() != 2 || specialKill.actors[0].cooldown <= 0 ||
+        specialKill.actors[1].position.y <= guardY) return false;
+    for (int tick = 0; tick < 32; ++tick) specialKill.tick({});
+    if (!specialKill.actors.empty()) return false;
 
     Campaign projectileKill(movementLevels);
     projectileKill.start();
@@ -834,6 +865,11 @@ bool checkCampaign(const Levels& levels) {
     int pipes = 0;
     for (int index = 0; index < 6; ++index) {
         const auto& objects = levels[index].objects;
+        std::set<std::tuple<double, double, int>> placements;
+        for (const auto& object : objects) {
+            if (object.type != 16 && object.type != 18 &&
+                !placements.emplace(object.position.x, object.position.y, object.type).second) return false;
+        }
         const auto goal = std::find_if(objects.begin(), objects.end(), [](const Object& object) {
             return object.type == 19;
         });

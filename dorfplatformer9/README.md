@@ -13,7 +13,7 @@ ctest --test-dir build -C Release --output-on-failure
 ./build/dorfplatformer9
 ```
 
-With a multi-configuration generator, launch the executable from `build/Release` and pass `build/assets` as its first argument. If using preinstalled SDL packages, leave `DORF_FETCH_SDL` off. SDL3_image needs PNG and SVG support, and SDL3_mixer needs Ogg Vorbis support, and SDL3_ttf 3.2 or later renders the menu font. The importer encodes reference audio as Ogg Vorbis at quality 5, preserving the source sample rate and channel count. FFmpeg is only needed when building the assets. Packaged filenames use readable names and source indexes, for example `01-stage-image-001-blue-sky-2.svg`. The importer reads the exact names from the source project and preserves object order, duplicate positions, and costume pivots.
+With a multi-configuration generator, launch the executable from `build/Release` and pass `build/assets` as its first argument. If using preinstalled SDL packages, leave `DORF_FETCH_SDL` off. SDL3_image needs PNG and SVG support, and SDL3_mixer needs Ogg Vorbis support, and SDL3_ttf 3.2 or later renders the menu font. The importer encodes reference audio as Ogg Vorbis at quality 5, preserving the source sample rate and channel count. FFmpeg is only needed when building the assets. Packaged filenames use readable names and source indexes, for example `01-stage-image-001-blue-sky-2.svg`. The importer reads the exact names from the source project and preserves source object order and costume pivots. The game collapses repeated placements of the same object type at the same coordinates and keeps pipe links intact.
 
 ## Packages
 

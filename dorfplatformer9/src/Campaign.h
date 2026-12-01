@@ -30,7 +30,7 @@ Levels loadLevels(const std::filesystem::path& path);
 
 enum class Power : int { Small, Big, Full };
 enum class Scene { Title, Intro, Play, Pipe, Death, Clear, Ending, WorldEnding, Expired };
-enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, Kill, PowerUp, PowerDown, NewDay, WorldHit, GameOver };
+enum class Sound { Jump, Stomp, Pipe, Death, Clear, Dragon, DragonDefeated, Fireball, Kill, DragonHit, PowerUp, PowerDown, NewDay, WorldHit, GameOver };
 
 struct Controls {
     float move = 0;
@@ -43,7 +43,7 @@ struct Box {
     double left, right, bottom, top;
 };
 
-enum class ActorDeath { None, Stomp, Fire, Launch, Vanish };
+enum class ActorDeath { None, Stomp, Fire, Launch };
 
 struct Actor {
     static constexpr double stompFadeSeconds = 0.3;
@@ -145,7 +145,7 @@ private:
                int preferredDirection) const;
     void interact(Controls controls);
     void updatePlayer(Controls controls);
-    void killActor(Actor& actor, bool fireball);
+    void killActor(Actor& actor);
     void updateActors();
     void updateFireballs(bool fire);
     void updateDragon();
