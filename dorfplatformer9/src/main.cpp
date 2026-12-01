@@ -760,7 +760,7 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         const bool stomped = actor.death == ActorDeath::Stomp;
         const bool launched = actor.death == ActorDeath::Launch;
         const bool burning = actor.death == ActorDeath::Fire;
-        if (game.theme() == 4 || std::abs(actor.position.x - game.camera) > viewWidth / 2 + 80 ||
+        if (std::abs(actor.position.x - game.camera) > viewWidth / 2 + 80 ||
             (defeated && !stomped && !launched && !burning)) continue;
         const auto x = xMid + static_cast<float>(actor.position.x);
         const auto y = yMid - static_cast<float>(actor.position.y) - 13;

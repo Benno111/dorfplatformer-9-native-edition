@@ -429,7 +429,6 @@ void Campaign::updateActors() {
         return actor.cooldown == 0;
     };
     actors.erase(std::remove_if(actors.begin(), actors.end(), removeDefeated), actors.end());
-    if (theme() == 4) return;
     for (auto& actor : actors) {
         if (actor.health <= 0 || std::abs(actor.position.x - camera) > 425) continue;
         const bool guard = actor.type == 24;
@@ -900,6 +899,19 @@ bool checkCampaign(const Levels& levels) {
                 } else if (travel.scene != Scene::Play || travel.player.x != destination.x ||
                            travel.upper != (destination.y > 400 ? 1100 : 0)) {
                     return false;
+                }
+                if (index == 3 && entrance.y < 400 && destination.x < 0 && destination.y > 400) {
+                    if (travel.theme() != 4) return false;
+                    const auto before = travel.actors;
+                    travel.tick({});
+                    if (before.size() != travel.actors.size()) return false;
+                    bool walked = false, jumped = false;
+                    for (std::size_t actor = 0; actor < before.size(); ++actor) {
+                        const auto& now = travel.actors[actor];
+                        walked |= now.type == 15 && now.position.x != before[actor].position.x;
+                        jumped |= now.type == 24 && now.position.y != before[actor].position.y;
+                    }
+                    if (!walked || !jumped) return false;
                 }
             }
         }
