@@ -45,7 +45,7 @@ std::istringstream openGameData(const std::filesystem::path& path) {
 }
 
 namespace {
-bool readRawLevel(const std::string& code, Level& level) {
+bool readRawLevel(const std::string& code, Level& level, bool& incomplete) {
     std::array<std::string, 4> sections;
     std::istringstream encoded(code);
     for (auto& section : sections) {
@@ -59,13 +59,19 @@ bool readRawLevel(const std::string& code, Level& level) {
         !(metadata >> level.theme >> level.upperTheme >> end) || end != "[/code]" ||
         (metadata >> extra)) return false;
 
-    while (!(xs >> std::ws).eof()) {
+    for (;;) {
+        const bool endX = (xs >> std::ws).eof();
+        const bool endY = (ys >> std::ws).eof();
+        const bool endTypes = (types >> std::ws).eof();
+        if (endX || endY || endTypes) {
+            incomplete = !(endX && endY && endTypes);
+            return true;
+        }
         Object object;
         if (!(xs >> object.position.x) || !(ys >> object.position.y) || !(types >> object.type) ||
             level.objects.size() == 100000) return false;
         level.objects.push_back(object);
     }
-    return !(ys >> extra) && !(types >> extra);
 }
 
 bool readLegacyLevel(const std::string& line, std::istream& input, Level& level) {
@@ -97,7 +103,8 @@ Levels loadLevels(const std::filesystem::path& path) {
     while (std::getline(input >> std::ws, line)) {
         Level level;
         const auto body = input.tellg();
-        if (!(raw ? readRawLevel(line, level) : readLegacyLevel(line, input, level))) {
+        bool incomplete = false;
+        if (!(raw ? readRawLevel(line, level, incomplete) : readLegacyLevel(line, input, level))) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Skipping malformed level in %s", path.string().c_str());
             if (!raw && body != std::streampos(-1)) {
                 input.clear();
@@ -110,47 +117,34 @@ Levels loadLevels(const std::filesystem::path& path) {
             if (level.theme < 1 || level.theme > 6) level.theme = 1;
             if (level.upperTheme < 1 || level.upperTheme > 6) level.upperTheme = 1;
         }
-        const auto invalidObject = [](const Object& object) {
-            return !std::isfinite(object.position.x) || !std::isfinite(object.position.y) ||
-                   object.type < 1 || object.type > 30;
+        if (incomplete) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Ignoring incomplete trailing object data in %s", level.name.c_str());
+        }
+        const auto finitePosition = [](Point position) {
+            return std::isfinite(position.x) && std::isfinite(position.y);
         };
         bool skippedObject = false;
         const auto count = level.objects.size();
-        using Placement = std::tuple<double, double, int>;
-        const auto placement = [](const Object& object) {
-            return Placement{object.position.x, object.position.y, object.type};
-        };
-        std::set<Placement> pipeDestinations;
-        for (std::size_t j = 0; j < count; ++j) {
-            if (level.objects[j].type == 16 && !invalidObject(level.objects[j]) && j + 1 < count &&
-                level.objects[j + 1].type == 18 && !invalidObject(level.objects[j + 1])) {
-                pipeDestinations.insert(placement(level.objects[++j]));
-            }
-        }
-        // Keep the paired destination row even when a loose copy appears earlier.
-        std::set<Placement> seen;
-        std::set<std::pair<Placement, Placement>> pipePairs;
+        std::set<std::tuple<double, double, int, bool, double, double>> seen;
         std::vector<Object> unique;
         unique.reserve(count);
         for (std::size_t j = 0; j < count; ++j) {
-            const auto& object = level.objects[j];
-            if (invalidObject(object) || (object.type == 16 &&
-                (j + 1 == count || level.objects[j + 1].type != 18 || invalidObject(level.objects[j + 1])))) {
+            auto object = level.objects[j];
+            if (!finitePosition(object.position) || object.type < 1 || object.type > 30) {
                 skippedObject = true;
                 continue;
             }
-            const auto key = placement(object);
-            if (object.type == 16) {
-                const auto& destination = level.objects[++j];
-                if (pipePairs.emplace(key, placement(destination)).second) {
-                    unique.push_back(object);
-                    unique.push_back(destination);
-                }
-            } else if (pipeDestinations.count(key) == 0 && seen.insert(key).second) {
+            // Resolve the original index before filtering or collapsing placements.
+            if (object.type == 16 && j + 1 < count && finitePosition(level.objects[j + 1].position)) {
+                object.pipeTarget = level.objects[j + 1].position;
+            }
+            const auto target = object.pipeTarget.value_or(Point{});
+            if (seen.emplace(object.position.x, object.position.y, object.type,
+                             object.pipeTarget.has_value(), target.x, target.y).second) {
                 unique.push_back(object);
             }
         }
-        if (skippedObject) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Ignoring invalid objects or unpaired pipes in %s", level.name.c_str());
+        if (skippedObject) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Ignoring invalid objects in %s", level.name.c_str());
         if (unique.empty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Skipping empty level %s", level.name.c_str());
             continue;
@@ -432,9 +426,9 @@ void Campaign::interact(Controls controls) {
                            bodyBounds.left < object.position.x + shape.right &&
                            std::abs(player.y - (object.position.y + shape.top)) < 1.01;
                 });
-            if (!onLip || !controls.down || downWasHeld || !grounded ||
+            if (!object.pipeTarget || !onLip || !controls.down || downWasHeld || !grounded ||
                 (level().name == "1-6" && day() == 1)) continue;
-            pipeExit = objects[i + 1].position;
+            pipeExit = *object.pipeTarget;
             pipeSwitched = false;
             player.x = object.position.x;
             sounds.push_back(Sound::Pipe);
@@ -946,12 +940,12 @@ bool checkCampaign(const Levels& levels) {
         if (goal == objects.end()) return false;
         for (std::size_t i = 0; i < objects.size(); ++i) {
             if (objects[i].type == 16) {
-                if (i + 1 >= objects.size() || objects[i + 1].type != 18) return false;
+                if (!objects[i].pipeTarget) return false;
                 ++pipes;
                 travel.start(index);
                 travel.scene = Scene::Play;
                 const auto entrance = objects[i].position;
-                const auto destination = objects[i + 1].position;
+                const auto destination = *objects[i].pipeTarget;
                 travel.player = {entrance.x, entrance.y + 18};
                 travel.upper = entrance.y > 400 ? 1100 : 0;
                 travel.dragonPhase = 4;

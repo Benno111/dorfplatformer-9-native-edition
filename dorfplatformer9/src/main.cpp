@@ -947,7 +947,7 @@ Levels startupLevels() {
         level.upperTheme = 2;
     }
     // A flat floor and one pipe pair exercise startup without opening the campaign file.
-    levels[0].objects = {{{-100, 0}, 1}, {{360, -80}, 16}, {{360, 1160}, 18}};
+    levels[0].objects = {{{-100, 0}, 1}, {{360, -80}, 16, Point{360, 1160}}, {{360, 1160}, 18}};
     levels[5].theme = 6;
     return levels;
 }
@@ -1157,7 +1157,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         const auto entrance = std::find_if(map.begin(), map.end(), [](const Object& object) {
             return object.type == 16 && object.position.y < 400;
         });
-        if (entrance == map.end() || game.collision[16].empty() || game.collision[18].empty()) return 1;
+        if (entrance == map.end() || !entrance->pipeTarget || game.collision[16].empty() || game.collision[18].empty()) return 1;
         double pipeLip = 0;
         for (const auto& box : game.collision[16]) {
             if (box.left <= 0 && box.right >= 0) pipeLip = std::max(pipeLip, box.top);
@@ -1176,7 +1176,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         game.tick({0, false, true});
         if (game.scene != Scene::Pipe) return 1;
         for (int i = 0; i < 74; ++i) game.tick({});
-        if (game.scene != Scene::Pipe || game.player.x != (entrance + 1)->position.x ||
+        if (game.scene != Scene::Pipe || game.player.x != entrance->pipeTarget->x ||
             game.pipeSpriteY() >= game.player.y) return 1;
         draw(media, game, {}, false);
         Levels damageLevels = levels;

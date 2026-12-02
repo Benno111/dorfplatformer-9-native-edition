@@ -2,6 +2,7 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@ struct Point {
 struct Object {
     Point position;
     int type = 0;
+    std::optional<Point> pipeTarget;
 };
 
 struct Level {
