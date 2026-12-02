@@ -44,25 +44,62 @@ std::istringstream openGameData(const std::filesystem::path& path) {
     return std::istringstream(std::string(content.get(), length));
 }
 
+namespace {
+bool readRawLevel(std::istream& input, Level& level) {
+    std::string code;
+    std::getline(input >> std::ws, code);
+    std::array<std::string, 4> sections;
+    std::istringstream encoded(code);
+    for (auto& section : sections) {
+        if (!std::getline(encoded, section, '>')) return false;
+        std::replace(section.begin(), section.end(), '|', ' ');
+    }
+    if (!encoded.eof()) return false;
+    std::istringstream xs(sections[0]), ys(sections[1]), types(sections[2]), metadata(sections[3]);
+    std::string start, end, extra;
+    if (!(xs >> start >> level.name) || start != "[code]" ||
+        !(metadata >> level.theme >> level.upperTheme >> end) || end != "[/code]" ||
+        (metadata >> extra)) return false;
+
+    while (!(xs >> std::ws).eof()) {
+        Object object;
+        if (!(xs >> object.position.x) || !(ys >> object.position.y) || !(types >> object.type) ||
+            level.objects.size() == 100000) return false;
+        level.objects.push_back(object);
+    }
+    return !(ys >> extra) && !(types >> extra);
+}
+
+bool readLegacyLevel(std::istream& input, Level& level) {
+    std::size_t count = 0;
+    if (!(input >> level.name >> level.theme >> level.upperTheme >> count) || count > 100000) return false;
+    level.objects.resize(count);
+    for (auto& object : level.objects) {
+        if (!(input >> object.position.x >> object.position.y >> object.type)) return false;
+    }
+    return true;
+}
+}
+
 Levels loadLevels(const std::filesystem::path& path) {
     auto input = openGameData(path);
+    input >> std::ws;
+    const bool raw = input.peek() == '[';
     Levels levels;
     for (std::size_t i = 0; i < levels.size(); ++i) {
         auto& level = levels[i];
-        std::size_t count = 0;
-        if (!(input >> level.name >> level.theme >> level.upperTheme >> count) ||
-            level.name != "1-" + std::to_string(i + 1) || count == 0 || count > 100000 ||
+        if (!(raw ? readRawLevel(input, level) : readLegacyLevel(input, level)) ||
+            level.name != "1-" + std::to_string(i + 1) || level.objects.empty() ||
             level.theme < 1 || level.theme > 6 || level.upperTheme < 1 || level.upperTheme > 6) {
-            throw std::runtime_error("Invalid campaign level header in " + path.string());
+            throw std::runtime_error("Invalid campaign level " + std::to_string(i + 1) + " in " + path.string());
         }
-        level.objects.resize(count);
-        for (auto& object : level.objects) {
-            if (!(input >> object.position.x >> object.position.y >> object.type) ||
-                !std::isfinite(object.position.x) || !std::isfinite(object.position.y) ||
+        for (const auto& object : level.objects) {
+            if (!std::isfinite(object.position.x) || !std::isfinite(object.position.y) ||
                 object.type < 1 || object.type > 30) {
                 throw std::runtime_error("Invalid object in level " + level.name);
             }
         }
+        const auto count = level.objects.size();
         using Placement = std::tuple<double, double, int>;
         const auto placement = [](const Object& object) {
             return Placement{object.position.x, object.position.y, object.type};

@@ -36,16 +36,25 @@ def import_reference(samples, output):
     if not ffmpeg:
         raise RuntimeError("Install FFmpeg with libvorbis support and add it to PATH")
     project = json.loads((samples / "source/project.json").read_text(encoding="utf-8"))
-    levels_path = samples / "documentation/port_reference/levels.json"
-    levels = json.loads(levels_path.read_text(encoding="utf-8"))
-    if [level["name"] for level in levels] != [f"1-{i}" for i in range(1, 7)]:
-        raise ValueError("Expected the six Dorfplatformer9 campaign levels")
     targets = {target["name"]: (index, target)
                for index, target in enumerate(project["targets"], 1)}
-    # Object markers and actors are drawn by their own runtime groups.
+    levels, = (values for name, values in targets["Stage"][1]["lists"].values() if name == "Levels")
+    if len(levels) != 6 or any(not code.startswith(f"[code]|1-{index}|")
+                               for index, code in enumerate(levels, 1)):
+        raise ValueError("Expected the six original Dorfplatformer9 level codes")
+
+    # Read the object and theme sections to select assets; package the codes verbatim.
     object_markers = {1, 15, 17, 19, 24, 25}
-    tiles = sorted({int(item["type"]) for level in levels for item in level["objects"]} - object_markers)
-    themes = {int(theme) for level in levels for theme in level["metadata"][:2]}
+    tiles = set()
+    themes = set()
+    for code in levels:
+        _, _, objects, metadata = code.split(">")
+        tiles.update(map(int, objects.split("|")))
+        theme, upper_theme, end = metadata.split("|")
+        if end != "[/code]":
+            raise ValueError("Missing level code terminator")
+        themes.update((int(theme), int(upper_theme)))
+    tiles = sorted(tiles - object_markers)
     costumes = {
         "tile": ("Levels", tiles),
         "sky": ("Stage", sorted(themes | {1, 7})),
@@ -184,12 +193,7 @@ def import_reference(samples, output):
     for filename in old_files - new_files:
         (output / filename).unlink(missing_ok=True)
 
-    with (output / "levels.txt").open("w", encoding="utf-8") as data:
-        for level in levels:
-            objects = level["objects"]
-            print(level["name"], *level["metadata"], len(objects), file=data)
-            for item in objects:
-                print(item["x"], item["y"], item["type"], file=data)
+    (output / "levels.txt").write_bytes(("\n".join(levels) + "\n").encode("utf-8"))
     (output / "ready").touch()
 
 

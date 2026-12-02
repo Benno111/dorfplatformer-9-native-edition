@@ -58,7 +58,7 @@ if(NOT ANDROID)
   file(GLOB DORF_HUD_MEDIA CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/art/hud/*.svg")
   set(dorf_importer "${CMAKE_CURRENT_SOURCE_DIR}/tools/import_reference.py")
   set(dorf_inputs "${dorf_importer}" "${DORF_SAMPLES}/source/project.json"
-      "${DORF_SAMPLES}/documentation/port_reference/levels.json" ${DORF_REFERENCE_MEDIA} ${DORF_HUD_MEDIA}
+      ${DORF_REFERENCE_MEDIA} ${DORF_HUD_MEDIA}
       "${CMAKE_CURRENT_SOURCE_DIR}/art/ui/Main.ttf" "${CMAKE_CURRENT_SOURCE_DIR}/art/ui/OFL.txt"
       "${CMAKE_CURRENT_SOURCE_DIR}/art/ui/FREETYPE-LICENSE.txt")
   if(APPLE)
