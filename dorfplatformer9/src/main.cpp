@@ -599,6 +599,7 @@ struct MenuState {
     std::vector<MenuButton> buttons(const Campaign& game, int viewWidth = width) const {
         const float x = viewWidth / 2.0f - 108;
         if (game.scene == Scene::Title) {
+            if (game.levels.empty()) return {{{x, 267, 216, 44}, "Exit", MenuAction::Exit}};
             return {{{viewWidth / 2.0f - 146, 267, 176, 44}, "Play", MenuAction::Play},
                     {{viewWidth / 2.0f + 42, 267, 104, 44}, "Exit", MenuAction::Exit}};
         }
@@ -693,6 +694,9 @@ void draw(Media& media, const Campaign& game, const MenuState& menu, bool touch,
         media.menuArt.label(renderer, viewWidth / 2.0f, titleY, 40, "Dorfplatformer 9");
         media.menuArt.label(renderer, viewWidth / 2.0f, titleY + 34, 20, "Native Edition");
         fill(renderer, {(viewWidth - 480) / 2.0f, 248, 480, 112}, {18, 15, 31, 213});
+        if (game.levels.empty()) {
+            media.menuArt.label(renderer, viewWidth / 2.0f, 253, 14, "No playable levels");
+        }
         drawMenuButtons(media, game, menu, viewWidth);
         media.menuArt.label(renderer, viewWidth / 2.0f, std::min(332.0f, layout.jump.y + layout.jump.h + 2),
                             14, std::string("Version ") + gameVersion);
@@ -935,8 +939,10 @@ Controls controls(const InputSystem& pads, const Touch& touch, const ScreenLayou
 }
 
 Levels startupLevels() {
-    Levels levels{};
-    for (auto& level : levels) {
+    Levels levels(6);
+    for (std::size_t index = 0; index < levels.size(); ++index) {
+        auto& level = levels[index];
+        level.name = "1-" + std::to_string(index + 1);
         level.theme = 1;
         level.upperTheme = 2;
     }

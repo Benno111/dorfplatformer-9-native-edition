@@ -24,7 +24,7 @@ struct Level {
     std::vector<Object> objects;
 };
 
-using Levels = std::array<Level, 6>;
+using Levels = std::vector<Level>;
 std::istringstream openGameData(const std::filesystem::path& path);
 Levels loadLevels(const std::filesystem::path& path);
 

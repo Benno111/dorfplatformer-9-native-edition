@@ -45,9 +45,7 @@ std::istringstream openGameData(const std::filesystem::path& path) {
 }
 
 namespace {
-bool readRawLevel(std::istream& input, Level& level) {
-    std::string code;
-    std::getline(input >> std::ws, code);
+bool readRawLevel(const std::string& code, Level& level) {
     std::array<std::string, 4> sections;
     std::istringstream encoded(code);
     for (auto& section : sections) {
@@ -70,9 +68,12 @@ bool readRawLevel(std::istream& input, Level& level) {
     return !(ys >> extra) && !(types >> extra);
 }
 
-bool readLegacyLevel(std::istream& input, Level& level) {
+bool readLegacyLevel(const std::string& line, std::istream& input, Level& level) {
+    std::istringstream header(line);
+    std::string extra;
     std::size_t count = 0;
-    if (!(input >> level.name >> level.theme >> level.upperTheme >> count) || count > 100000) return false;
+    if (!(header >> level.name >> level.theme >> level.upperTheme >> count) || (header >> extra) ||
+        count > 100000) return false;
     level.objects.resize(count);
     for (auto& object : level.objects) {
         if (!(input >> object.position.x >> object.position.y >> object.type)) return false;
@@ -82,23 +83,38 @@ bool readLegacyLevel(std::istream& input, Level& level) {
 }
 
 Levels loadLevels(const std::filesystem::path& path) {
-    auto input = openGameData(path);
+    std::istringstream input;
+    try {
+        input = openGameData(path);
+    } catch (const std::runtime_error& error) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not load campaign levels: %s", error.what());
+        return {};
+    }
     input >> std::ws;
-    const bool raw = input.peek() == '[';
+    const bool raw = input.peek() == '[' || input.str().find("[code]|") != std::string::npos;
     Levels levels;
-    for (std::size_t i = 0; i < levels.size(); ++i) {
-        auto& level = levels[i];
-        if (!(raw ? readRawLevel(input, level) : readLegacyLevel(input, level)) ||
-            level.name != "1-" + std::to_string(i + 1) || level.objects.empty() ||
-            level.theme < 1 || level.theme > 6 || level.upperTheme < 1 || level.upperTheme > 6) {
-            throw std::runtime_error("Invalid campaign level " + std::to_string(i + 1) + " in " + path.string());
-        }
-        for (const auto& object : level.objects) {
-            if (!std::isfinite(object.position.x) || !std::isfinite(object.position.y) ||
-                object.type < 1 || object.type > 30) {
-                throw std::runtime_error("Invalid object in level " + level.name);
+    std::string line;
+    while (std::getline(input >> std::ws, line)) {
+        Level level;
+        const auto body = input.tellg();
+        if (!(raw ? readRawLevel(line, level) : readLegacyLevel(line, input, level))) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Skipping malformed level in %s", path.string().c_str());
+            if (!raw && body != std::streampos(-1)) {
+                input.clear();
+                input.seekg(body);
             }
+            continue;
         }
+        if (level.theme < 1 || level.theme > 6 || level.upperTheme < 1 || level.upperTheme > 6) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Using default theme for invalid header in %s", level.name.c_str());
+            if (level.theme < 1 || level.theme > 6) level.theme = 1;
+            if (level.upperTheme < 1 || level.upperTheme > 6) level.upperTheme = 1;
+        }
+        const auto invalidObject = [](const Object& object) {
+            return !std::isfinite(object.position.x) || !std::isfinite(object.position.y) ||
+                   object.type < 1 || object.type > 30;
+        };
+        bool skippedObject = false;
         const auto count = level.objects.size();
         using Placement = std::tuple<double, double, int>;
         const auto placement = [](const Object& object) {
@@ -106,11 +122,10 @@ Levels loadLevels(const std::filesystem::path& path) {
         };
         std::set<Placement> pipeDestinations;
         for (std::size_t j = 0; j < count; ++j) {
-            if (level.objects[j].type != 16) continue;
-            if (++j == count || level.objects[j].type != 18) {
-                throw std::runtime_error("Missing pipe destination in level " + level.name);
+            if (level.objects[j].type == 16 && !invalidObject(level.objects[j]) && j + 1 < count &&
+                level.objects[j + 1].type == 18 && !invalidObject(level.objects[j + 1])) {
+                pipeDestinations.insert(placement(level.objects[++j]));
             }
-            pipeDestinations.insert(placement(level.objects[j]));
         }
         // Keep the paired destination row even when a loose copy appears earlier.
         std::set<Placement> seen;
@@ -119,6 +134,11 @@ Levels loadLevels(const std::filesystem::path& path) {
         unique.reserve(count);
         for (std::size_t j = 0; j < count; ++j) {
             const auto& object = level.objects[j];
+            if (invalidObject(object) || (object.type == 16 &&
+                (j + 1 == count || level.objects[j + 1].type != 18 || invalidObject(level.objects[j + 1])))) {
+                skippedObject = true;
+                continue;
+            }
             const auto key = placement(object);
             if (object.type == 16) {
                 const auto& destination = level.objects[++j];
@@ -130,10 +150,17 @@ Levels loadLevels(const std::filesystem::path& path) {
                 unique.push_back(object);
             }
         }
+        if (skippedObject) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Ignoring invalid objects or unpaired pipes in %s", level.name.c_str());
+        if (unique.empty()) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Skipping empty level %s", level.name.c_str());
+            continue;
+        }
         level.objects = std::move(unique);
+        levels.push_back(std::move(level));
     }
-    std::string extra;
-    if (input >> extra) throw std::runtime_error("Unexpected data after the six campaign levels");
+    if (levels.size() < 6) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Loaded %zu playable levels from %s", levels.size(), path.string().c_str());
+    }
     return levels;
 }
 
@@ -215,7 +242,8 @@ void Campaign::changeScene(Scene next) {
 }
 
 void Campaign::start(int selected) {
-    levelIndex = std::clamp(selected, 0, 5);
+    if (levels.empty()) return;
+    levelIndex = std::clamp(selected, 0, static_cast<int>(levels.size()) - 1);
     power = Power::Small;
     worldTime = -6;
     specialRemaining = 0;
@@ -405,7 +433,7 @@ void Campaign::interact(Controls controls) {
                            std::abs(player.y - (object.position.y + shape.top)) < 1.01;
                 });
             if (!onLip || !controls.down || downWasHeld || !grounded ||
-                (levelIndex == 5 && day() == 1)) continue;
+                (level().name == "1-6" && day() == 1)) continue;
             pipeExit = objects[i + 1].position;
             pipeSwitched = false;
             player.x = object.position.x;
@@ -535,7 +563,7 @@ void Campaign::updateFireballs(bool fire) {
 }
 
 void Campaign::updateDragon() {
-    if (levelIndex != 5) return;
+    if (level().name != "1-6") return;
     if (dragonPhase == 0 && player.x > 9200) {
         dragonPhase = 1;
         dragonHealth = 3;
@@ -684,8 +712,14 @@ void Campaign::tick(Controls controls) {
     case Scene::Pipe:
         if (!pipeSwitched && elapsed >= pipeWarpSeconds) {
             if (pipeExit.x > 1e15) {
-                worldTime = 2 * dayLength + dawnLength;
-                finish(5);
+                const auto final = std::find_if(levels.begin() + levelIndex + 1, levels.end(),
+                    [](const Level& level) { return level.name == "1-6"; });
+                if (final != levels.end()) {
+                    worldTime = 2 * dayLength + dawnLength;
+                    finish(static_cast<int>(final - levels.begin()));
+                } else {
+                    finish(levelIndex + 1);
+                }
                 return;
             }
             pipeSwitched = true;
@@ -724,10 +758,10 @@ void Campaign::tick(Controls controls) {
         }
         return;
     case Scene::Clear:
-        if (elapsed < (clearNext == 6 ? clearHoldSeconds : clearExitSeconds)) return;
-        if (levelIndex == 3 && special()) worldTime = -6;
+        if (elapsed < (clearNext >= static_cast<int>(levels.size()) ? clearHoldSeconds : clearExitSeconds)) return;
+        if (level().name == "1-4" && special()) worldTime = -6;
         specialRemaining = 0;
-        if (clearNext == 6) {
+        if (clearNext >= static_cast<int>(levels.size())) {
             changeScene(Scene::Ending);
         } else {
             levelIndex = clearNext;
@@ -791,6 +825,7 @@ void Campaign::tick(Controls controls) {
 }
 
 bool checkCampaign(const Levels& levels) {
+    if (levels.size() != 6) return false;
     const auto simulate = [&](unsigned fps) {
         Campaign sample(levels);
         sample.start();
