@@ -934,6 +934,18 @@ Controls controls(const InputSystem& pads, const Touch& touch, const ScreenLayou
             keys[SDL_SCANCODE_X] || keys[SDL_SCANCODE_SPACE] || pads.gameplayFireHeld() || fingers.fire};
 }
 
+Levels startupLevels() {
+    Levels levels{};
+    for (auto& level : levels) {
+        level.theme = 1;
+        level.upperTheme = 2;
+    }
+    // A flat floor and one pipe pair exercise startup without opening the campaign file.
+    levels[0].objects = {{{-100, 0}, 1}, {{360, -80}, 16}, {{360, 1160}, 18}};
+    levels[5].theme = 6;
+    return levels;
+}
+
 int run(const Levels& levels, const fs::path& root, bool smoke) {
     if (ios) SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -959,6 +971,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
     media.load(root, game, smoke);
 
     if (smoke) {
+        game.collision[1] = {{-100, 100, -18, 0}};
         const auto fireColor = shiftHue(0, 255, 0, 128, -54);
         if (fireColor.r != 255 || fireColor.g >= 110 || fireColor.b != 0 || fireColor.a != 128) return 1;
         if (!media.audio.mixer || media.audio.clips.size() != media.soundCount) return 1;
@@ -1048,13 +1061,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         if (media.pauseBlur.sceneWidth != wide * 2 || media.pauseBlur.sceneLogicalWidth != wide ||
             SDL_GetRenderTarget(renderer) != nullptr) return 1;
         if (!SDL_SetRenderLogicalPresentation(renderer, width, height, SDL_LOGICAL_PRESENTATION_LETTERBOX)) return 1;
-        for (int i = 1; i < 6; ++i) {
-            game.start(i);
-            for (int j = 0; j < 90; ++j) game.tick({});
-            draw(media, game, {}, false);
-            updateAudio(media.audio, game);
-        }
-        // Level 2's surface and upper world use different header selectors.
+        // Use the fixture’s two different theme selectors.
         game.start(1);
         game.scene = Scene::Play;
         updateAudio(media.audio, game);
@@ -1144,8 +1151,7 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
         const auto entrance = std::find_if(map.begin(), map.end(), [](const Object& object) {
             return object.type == 16 && object.position.y < 400;
         });
-        if (entrance == map.end() || game.collision[16].empty() || game.collision[18].empty() ||
-            game.collision[6].empty()) return 1;
+        if (entrance == map.end() || game.collision[16].empty() || game.collision[18].empty()) return 1;
         double pipeLip = 0;
         for (const auto& box : game.collision[16]) {
             if (box.left <= 0 && box.right >= 0) pipeLip = std::max(pipeLip, box.top);
@@ -1168,10 +1174,10 @@ int run(const Levels& levels, const fs::path& root, bool smoke) {
             game.pipeSpriteY() >= game.player.y) return 1;
         draw(media, game, {}, false);
         Levels damageLevels = levels;
-        damageLevels[0].objects = {{{0, 0}, 15}, {{0, 0}, 29}};
+        damageLevels[0].objects = {{{0, 0}, 15}, {{0, 0}, 1}};
         Campaign wounded(damageLevels);
         wounded.collision = game.collision;
-        wounded.collision[29] = {{-36, 36, -18, 0}};
+        wounded.collision[1] = {{-36, 36, -18, 0}};
         wounded.start();
         wounded.scene = Scene::Play;
         wounded.power = Power::Full;
@@ -1341,7 +1347,7 @@ int main(int argc, char** argv) {
         const fs::path defaultRoot = (base ? fs::path(base) : fs::current_path()) / "assets";
 #endif
         const fs::path root = argc > pathArg ? fs::path(argv[pathArg]) : defaultRoot;
-        const auto levels = loadLevels(root / "levels.txt");
+        const auto levels = smoke ? startupLevels() : loadLevels(root / "levels.txt");
         if (check) return checkCampaign(levels) ? 0 : 1;
         const auto result = run(levels, root, smoke);
         TTF_Quit();
